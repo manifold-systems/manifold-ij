@@ -8,7 +8,7 @@ import com.intellij.lang.PsiBuilder;
 import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.Pair;
 import com.intellij.psi.JavaTokenType;
-import com.intellij.psi.impl.source.OldParserWhiteSpaceAndCommentSetHolder;
+import manifold.ij.template.java.OldParserWhiteSpaceAndCommentSetHolder;
 import com.intellij.psi.impl.source.tree.ElementType;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.tree.TokenSet;

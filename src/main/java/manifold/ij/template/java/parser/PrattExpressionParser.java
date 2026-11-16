@@ -4,7 +4,7 @@ package manifold.ij.template.java.parser;
 import com.intellij.core.JavaPsiBundle;
 import com.intellij.lang.PsiBuilder;
 import com.intellij.lang.WhitespacesBinders;
-import com.intellij.psi.impl.source.OldParserWhiteSpaceAndCommentSetHolder;
+import manifold.ij.template.java.OldParserWhiteSpaceAndCommentSetHolder;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.tree.TokenSet;
 import com.intellij.util.BitUtil;

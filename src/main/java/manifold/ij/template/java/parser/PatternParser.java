@@ -5,7 +5,7 @@ import com.intellij.core.JavaPsiBundle;
 import com.intellij.java.syntax.parser.JavaKeywords;
 import com.intellij.lang.PsiBuilder;
 import com.intellij.psi.JavaTokenType;
-import com.intellij.psi.impl.source.OldParserWhiteSpaceAndCommentSetHolder;
+import manifold.ij.template.java.OldParserWhiteSpaceAndCommentSetHolder;
 import com.intellij.psi.tree.TokenSet;
 import org.jetbrains.annotations.ApiStatus;
 import org.jetbrains.annotations.Contract;
