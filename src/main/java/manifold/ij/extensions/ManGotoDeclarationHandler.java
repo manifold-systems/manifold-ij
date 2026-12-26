@@ -25,6 +25,7 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.*;
+import com.intellij.psi.util.PsiUtil;
 
 import java.io.File;
 import java.net.MalformedURLException;
@@ -33,7 +34,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
-import com.intellij.psi.util.PsiUtil;
 import com.intellij.refactoring.util.RefactoringUtil;
 import manifold.api.darkj.DarkJavaTypeManifold;
 import manifold.ij.psi.ManLightFieldBuilder;
@@ -87,7 +87,96 @@ public class ManGotoDeclarationHandler extends GotoDeclarationHandlerBase
 
         return answer;
       }
+
+      PsiElement methodRefTarget = findMethodRefPropertyTarget( parent );
+      if( methodRefTarget != null )
+      {
+        return methodRefTarget;
+      }
     }
+    return null;
+  }
+
+  /**
+   * Handles click-through navigation for method references that target properties (e.g., {@code Person::name}
+   * where {@code name} is a property field). IntelliJ cannot resolve the property name as a method, so we
+   * resolve the reference name against the qualifier's type and navigate to the property field.
+   */
+  @Nullable
+  private PsiElement findMethodRefPropertyTarget( PsiElement parent )
+  {
+    if( !(parent instanceof PsiMethodReferenceExpression) )
+    {
+      return null;
+    }
+
+    PsiMethodReferenceExpression methodRef = (PsiMethodReferenceExpression)parent;
+
+    // If IntelliJ already resolved it (e.g., to a method), let the normal path handle it
+    PsiElement resolved = methodRef.resolve();
+    if( resolved instanceof PsiModifierListOwner )
+    {
+      return null;
+    }
+
+    // Get the reference name (the identifier after '::').
+    String refName = methodRef.getReferenceName();
+    if( refName == null )
+    {
+      return null;
+    }
+
+    // Find the property field by name in the qualifier's type
+    PsiClass targetClass = getMethodRefTargetClass( methodRef );
+    if( targetClass == null )
+    {
+      return null;
+    }
+
+    for( PsiField field : targetClass.getFields() )
+    {
+      if( refName.equals( field.getName() ) && PropertyInference.isPropertyField( field ) )
+      {
+        // Navigate to the property field, then to its source position if available
+        PsiElement answer = find( field );
+        return answer == null ? field : answer;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolves the target class of a method reference qualifier. The qualifier may be a type reference
+   * (e.g., {@code Person} in {@code Person::name}), in which case {@code getType()} returns null, so it
+   * must be resolved as a class reference. Instance qualifiers (e.g., {@code person::getName}) have a type.
+   */
+  @Nullable
+  private static PsiClass getMethodRefTargetClass( PsiMethodReferenceExpression methodRef )
+  {
+    PsiExpression qualifier = methodRef.getQualifierExpression();
+    if( qualifier == null )
+    {
+      return null;
+    }
+
+    // Type qualifier: resolve the reference to a PsiClass
+    if( qualifier instanceof PsiReferenceExpression )
+    {
+      PsiElement resolved = ((PsiReferenceExpression)qualifier).resolve();
+      if( resolved instanceof PsiClass )
+      {
+        return (PsiClass)resolved;
+      }
+    }
+
+    // Expression qualifier: resolve the class from its type
+    PsiType qualifierType = qualifier.getType();
+    if( qualifierType != null )
+    {
+      return PsiUtil.resolveClassInType( qualifierType );
+    }
+
     return null;
   }
 
