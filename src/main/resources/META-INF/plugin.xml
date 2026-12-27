@@ -158,6 +158,7 @@
     <methodReferencesSearch implementation="manifold.ij.extensions.ExtensionMethodUsageSearcher"/>
     <methodReferencesSearch implementation="manifold.ij.extensions.InferredPropertyMethodUsageSearcher"/>
     <methodReferencesSearch implementation="manifold.ij.extensions.ParamsMethodUsageSearcher"/>
+    <referencesSearch implementation="manifold.ij.extensions.PropertyFieldMethodRefUsageSearcher"/>
     <implicitUsageProvider implementation="manifold.ij.extensions.ParamsMethodUsageSearcher"/>
 <!--    <lang.parserDefinition language="JAVA" implementationClass="manifold.ij.extensions.ManJavaParserDefinition" order="first"/>-->
     <externalAnnotator language="JAVA" implementationClass="manifold.ij.extensions.DelegationExternalAnnotator"/>
