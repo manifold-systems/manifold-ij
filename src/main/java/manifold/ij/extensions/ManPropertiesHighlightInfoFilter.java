@@ -24,6 +24,8 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfoFilter;
 import com.intellij.lang.java.JavaLanguage;
 import com.intellij.psi.*;
 import com.intellij.psi.impl.light.LightRecordMember;
+import com.intellij.psi.util.PsiTreeUtil;
+import com.intellij.psi.util.PsiUtil;
 import manifold.ext.props.rt.api.get;
 import manifold.ext.props.rt.api.set;
 import manifold.ext.props.rt.api.val;
@@ -116,7 +118,138 @@ public class ManPropertiesHighlightInfoFilter implements HighlightInfoFilter
       return false;
     }
 
+    if( filterMethodRefToProperty( hi, firstElem ) )
+    {
+      return false;
+    }
+
     return true;
+  }
+
+  /**
+   * Filter errors on method references that target properties (e.g., {@code Person::name} where {@code name}
+   * is a property field).
+   */
+  private boolean filterMethodRefToProperty( HighlightInfo hi, PsiElement firstElem )
+  {
+    String msg = hi.getDescription();
+    if( msg == null )
+    {
+      return false;
+    }
+
+    if( !(msg.contains( "Cannot resolve method" ) ||
+          msg.contains( "Cannot resolve symbol" ) ||
+          msg.contains( "无法解析方法" ) ||
+          msg.contains( "无法解析符号" ) ||
+          msg.contains( "No compile-time declaration for the method reference" ) ||
+          msg.contains( "找不到方法引用的编译时声明" ) ||
+          msg.contains( "cannot be applied to" ) ||
+          msg.contains( "无法应用到" ) ||
+          msg.contains( "Incompatible types" ) ||
+          msg.contains( "不兼容的类型" ) ||
+          msg.contains( "is not applicable" ) ||
+          msg.contains( "不适用" )) )
+    {
+      return false;
+    }
+
+    // Check if we're inside a method reference expression, or if the error is on a method call that
+    // contains a method reference argument (e.g., Optional.of(p).map(Person::name))
+    // Use non-strict mode so that firstElem itself (if it is the method reference) is also checked.
+    PsiMethodReferenceExpression methodRef = PsiTreeUtil.getParentOfType( firstElem, PsiMethodReferenceExpression.class, false );
+    if( methodRef == null )
+    {
+      // The error might be on the method call (e.g., .map(...)) rather than the method reference itself.
+      // Check if any argument in the enclosing method call is a method reference to a property.
+      PsiCallExpression call = PsiTreeUtil.getParentOfType( firstElem, PsiCallExpression.class );
+      if( call != null && call.getArgumentList() != null )
+      {
+        for( PsiExpression arg : call.getArgumentList().getExpressions() )
+        {
+          // arg itself may be the method reference (e.g., Person::name), or it may contain one
+          PsiMethodReferenceExpression argMethodRef = arg instanceof PsiMethodReferenceExpression
+            ? (PsiMethodReferenceExpression)arg
+            : PsiTreeUtil.getParentOfType( arg, PsiMethodReferenceExpression.class, false );
+          if( argMethodRef != null && isMethodRefToProperty( argMethodRef ) )
+          {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    return isMethodRefToProperty( methodRef );
+  }
+
+  /**
+   * Checks if a method reference expression targets a property field.
+   */
+  private boolean isMethodRefToProperty( PsiMethodReferenceExpression methodRef )
+  {
+    // Check if the method reference resolves to a property field
+    PsiElement resolved = methodRef.resolve();
+    if( resolved instanceof PsiField )
+    {
+      // The method reference resolved to a field - check if it's a property
+      return isPropField( (PsiField)resolved );
+    }
+
+    // If resolution failed (null) or resolved to something other than a field, check if the reference name
+    // matches a property field in the target class.
+    // getReferenceName() returns the identifier after '::' (e.g. 'name' in Person::name).
+    String refName = methodRef.getReferenceName();
+    if( refName != null )
+    {
+      // Try to find the property field by name in the qualifier's type
+      PsiClass targetClass = getMethodRefTargetClass( methodRef );
+      if( targetClass != null )
+      {
+        for( PsiField field : targetClass.getFields() )
+        {
+          if( refName.equals( field.getName() ) && isPropField( field ) )
+          {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Resolves the target class of a method reference qualifier. The qualifier may be a type reference
+   * (e.g., {@code Person} in {@code Person::name}), in which case {@code getType()} returns null, so it
+   * must be resolved as a class reference. Instance qualifiers (e.g., {@code person::getName}) have a type.
+   */
+  private PsiClass getMethodRefTargetClass( PsiMethodReferenceExpression methodRef )
+  {
+    PsiExpression qualifier = methodRef.getQualifierExpression();
+    if( qualifier == null )
+    {
+      return null;
+    }
+
+    // Type qualifier: resolve the reference to a PsiClass
+    if( qualifier instanceof PsiReferenceExpression )
+    {
+      PsiElement resolved = ((PsiReferenceExpression)qualifier).resolve();
+      if( resolved instanceof PsiClass )
+      {
+        return (PsiClass)resolved;
+      }
+    }
+
+    // Expression qualifier: resolve the class from its type
+    PsiType qualifierType = qualifier.getType();
+    if( qualifierType != null )
+    {
+      return PsiUtil.resolveClassInType( qualifierType );
+    }
+
+    return null;
   }
 
   private boolean filterCannotAssignToFinalError( HighlightInfo hi, PsiElement firstElem )
