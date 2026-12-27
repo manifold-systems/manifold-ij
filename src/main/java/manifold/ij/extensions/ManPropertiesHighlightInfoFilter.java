@@ -24,6 +24,8 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfoFilter;
 import com.intellij.lang.java.JavaLanguage;
 import com.intellij.psi.*;
 import com.intellij.psi.impl.light.LightRecordMember;
+import com.intellij.psi.util.PsiTreeUtil;
+import com.intellij.psi.util.PsiUtil;
 import manifold.ext.props.rt.api.get;
 import manifold.ext.props.rt.api.set;
 import manifold.ext.props.rt.api.val;
@@ -116,6 +118,11 @@ public class ManPropertiesHighlightInfoFilter implements HighlightInfoFilter
       return false;
     }
 
+    if( filterMethodRefToProperty( hi, firstElem ) )
+    {
+      return false;
+    }
+
     return true;
   }
 
@@ -131,13 +138,6 @@ public class ManPropertiesHighlightInfoFilter implements HighlightInfoFilter
       return false;
     }
 
-    // Filter errors like:
-    // - "Cannot resolve method 'name'"
-    // - "Cannot resolve symbol 'name'"
-    // - "cannot be applied to"
-    // - "No compile-time declaration for the method reference is found"
-    // - "Incompatible types" (when method ref target doesn't match expected functional interface)
-    // - "Method reference is not applicable" or similar
     if( !(msg.contains( "Cannot resolve method" ) ||
           msg.contains( "Cannot resolve symbol" ) ||
           msg.contains( "无法解析方法" ) ||
