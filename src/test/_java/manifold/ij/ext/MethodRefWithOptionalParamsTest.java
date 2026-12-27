@@ -71,6 +71,137 @@ public class MethodRefWithOptionalParamsTest extends AbstractManifoldCodeInsight
                  hasMethodRefError );
   }
 
+  public void testMethodRefWithOptionalParamsAssignedToFunctionalInterface()
+  {
+    // Test that a method reference to a constructor with optional parameters, assigned to a functional
+    // interface type, doesn't produce a "Cannot resolve method" error.
+    myFixture.configureByText( "Foo.java",
+      "public class Foo {\n" +
+      "    public static class Foo {\n" +
+      "        public Foo(String bar2, String bar, String test=\"\") {\n" +
+      "            // constructor body\n" +
+      "        }\n" +
+      "    }\n" +
+      "}\n" );
+
+    myFixture.configureByText( "Test.java",
+      "import java.util.function.BiFunction;\n" +
+      "\n" +
+      "public class Test {\n" +
+      "    public void testMethodRefToProperty() {\n" +
+      "        BiFunction<String, String, Foo.Foo> fooFunction = Foo.Foo::new;\n" +
+      "    }\n" +
+      "}\n" );
+
+    List<HighlightInfo> highlightInfos = myFixture.doHighlighting( HighlightSeverity.ERROR );
+
+    boolean hasCannotResolveError = highlightInfos.stream()
+      .anyMatch( info -> info.getDescription() != null &&
+                         info.getDescription().startsWith( "Cannot resolve method" ) );
+
+    assertFalse( "Should not have 'Cannot resolve method' error for method ref with optional params",
+                 hasCannotResolveError );
+  }
+
+  public void testGenuineCannotResolveMethodRefStillReported()
+  {
+    // A genuine "Cannot resolve method" error (no optional params involved) must still be reported,
+    // so the filter does not over-suppress.
+    myFixture.configureByText( "Foo.java",
+      "public class Foo {\n" +
+      "    public static class Foo {\n" +
+      "        public Foo(String bar2, String bar) {\n" +
+      "            // constructor body\n" +
+      "        }\n" +
+      "    }\n" +
+      "}\n" );
+
+    myFixture.configureByText( "Test.java",
+      "import java.util.function.BiFunction;\n" +
+      "\n" +
+      "public class Test {\n" +
+      "    public void testMethodRefToProperty() {\n" +
+      "        BiFunction<String, String, Foo.Foo> fooFunction = Foo.Foo::nonExistentMethod;\n" +
+      "    }\n" +
+      "}\n" );
+
+    List<HighlightInfo> highlightInfos = myFixture.doHighlighting( HighlightSeverity.ERROR );
+
+    boolean hasCannotResolveError = highlightInfos.stream()
+      .anyMatch( info -> info.getDescription() != null &&
+                         info.getDescription().startsWith( "Cannot resolve method" ) );
+
+    assertTrue( "Genuine 'Cannot resolve method' error should still be reported",
+                hasCannotResolveError );
+  }
+
+  public void testMethodRefWithOptionalParamsIncompatibleTypesFiltered()
+  {
+    // Test that a method reference to a constructor with optional parameters, assigned to a functional
+    // interface type, doesn't produce an "Incompatible types ... <method reference>" error.
+    myFixture.configureByText( "Foo.java",
+      "public class Foo {\n" +
+      "    public static class Foo {\n" +
+      "        public Foo(String bar2, String bar, String test=\"\") {\n" +
+      "            // constructor body\n" +
+      "        }\n" +
+      "    }\n" +
+      "}\n" );
+
+    myFixture.configureByText( "Test.java",
+      "import java.util.function.BiFunction;\n" +
+      "\n" +
+      "public class Test {\n" +
+      "    public void testMethodRefToProperty() {\n" +
+      "        BiFunction<String, String, Foo.Foo> fooFunction = Foo.Foo::new;\n" +
+      "    }\n" +
+      "}\n" );
+
+    List<HighlightInfo> highlightInfos = myFixture.doHighlighting( HighlightSeverity.ERROR );
+
+    boolean hasIncompatibleTypesError = highlightInfos.stream()
+      .anyMatch( info -> info.getDescription() != null &&
+                         info.getDescription().contains( "Incompatible types" ) &&
+                         info.getDescription().contains( "<method reference>" ) );
+
+    assertFalse( "Should not have 'Incompatible types ... <method reference>' error for method ref with optional params",
+                 hasIncompatibleTypesError );
+  }
+
+  public void testGenuineIncompatibleTypesWithMethodRefStillReported()
+  {
+    // A genuine "Incompatible types ... <method reference>" error (target has no optional params) must still
+    // be reported, so the filter does not over-suppress.
+    myFixture.configureByText( "Foo.java",
+      "public class Foo {\n" +
+      "    public static class Foo {\n" +
+      "        public Foo(int bar2, String bar) {\n" +
+      "            // constructor body\n" +
+      "        }\n" +
+      "    }\n" +
+      "}\n" );
+
+    myFixture.configureByText( "Test.java",
+      "import java.util.function.BiFunction;\n" +
+      "\n" +
+      "public class Test {\n" +
+      "    public void testMethodRefToProperty() {\n" +
+      "        // Foo(int, String) cannot match BiFunction<String, String, Foo> (first arg is int, not String)\n" +
+      "        BiFunction<String, String, Foo.Foo> fooFunction = Foo.Foo::new;\n" +
+      "    }\n" +
+      "}\n" );
+
+    List<HighlightInfo> highlightInfos = myFixture.doHighlighting( HighlightSeverity.ERROR );
+
+    boolean hasIncompatibleTypesError = highlightInfos.stream()
+      .anyMatch( info -> info.getDescription() != null &&
+                         info.getDescription().contains( "Incompatible types" ) &&
+                         info.getDescription().contains( "<method reference>" ) );
+
+    assertTrue( "Genuine 'Incompatible types ... <method reference>' error should still be reported",
+                hasIncompatibleTypesError );
+  }
+
   public void testGenuineMethodRefTypeErrorStillReportedForMethodWithOptionalparams()
   {
     // A genuine "Bad return type in method reference" error (no optional params involved) must still be reported,
