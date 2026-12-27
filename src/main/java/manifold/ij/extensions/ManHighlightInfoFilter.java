@@ -295,6 +295,11 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
       return false;
     }
 
+    if( filterMethodRefWithOptionalParams( hi, elem, firstElem ) )
+    {
+      return false;
+    }
+
     if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
     {
       return false;
@@ -762,6 +767,49 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
 
     return false;
+  }
+
+  /**
+   * Filter "Bad return type in method reference" errors when the method reference targets a method
+   * with optional parameters. In this case, the method reference is valid because Manifold generates
+   * telescoping methods that allow the method to be called with fewer arguments.
+   */
+  private boolean filterMethodRefWithOptionalParams( HighlightInfo hi, PsiElement elem, PsiElement firstElem )
+  {
+    String description = hi.getDescription();
+    if( description == null )
+    {
+      return false;
+    }
+
+    // Check for "Bad return type in method reference" error
+    if( !description.contains( "Bad return type in method reference" ) &&
+        !description.contains( "方法引用中的返回类型错误" ) )
+    {
+      return false;
+    }
+
+    // Find the method reference expression
+    PsiElement methodRefElem = findMethodReferenceExpression( elem );
+
+    // Resolve the method reference to get the target method. Note: resolve() returns the Manifold-generated
+    // telescoping method (which has only the required params), not the original optional-params method.
+    return methodRefElem instanceof PsiMethodReferenceExpression methodRef
+        && methodRef.resolve() instanceof ManExtensionMethodBuilder;
+  }
+
+  private PsiElement findMethodReferenceExpression( PsiElement elem )
+  {
+    PsiElement csr = elem;
+    while( csr != null )
+    {
+      if( csr instanceof PsiMethodReferenceExpression )
+      {
+        return csr;
+      }
+      csr = csr.getParent();
+    }
+    return null;
   }
 
   private boolean filterFieldIsNotInitializedInInterfaceError( HighlightInfo hi, PsiElement elem )
