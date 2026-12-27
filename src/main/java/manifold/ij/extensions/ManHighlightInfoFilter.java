@@ -295,6 +295,21 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
       return false;
     }
 
+    if( filterMethodRefWithOptionalParams( hi, elem, firstElem ) )
+    {
+      return false;
+    }
+
+    if( filterCannotResolveMethodRefWithOptionalParams( hi, elem, firstElem ) )
+    {
+      return false;
+    }
+
+    if( filterIncompatibleTypesWithMethodRefWithOptionalParams( hi, elem, firstElem ) )
+    {
+      return false;
+    }
+
     if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
     {
       return false;
@@ -762,6 +777,204 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
 
     return false;
+  }
+
+  /**
+   * Filter "Bad return type in method reference" errors when the method reference targets a method
+   * with optional parameters. In this case, the method reference is valid because Manifold generates
+   * telescoping methods that allow the method to be called with fewer arguments.
+   */
+  private boolean filterMethodRefWithOptionalParams( HighlightInfo hi, PsiElement elem, PsiElement firstElem )
+  {
+    String description = hi.getDescription();
+    if( description == null )
+    {
+      return false;
+    }
+
+    // Check for "Bad return type in method reference" error
+    if( !description.contains( "Bad return type in method reference" ) &&
+        !description.contains( "方法引用中的返回类型错误" ) )
+    {
+      return false;
+    }
+
+    // Find the method reference expression
+    PsiElement methodRefElem = findMethodReferenceExpression( elem );
+
+    // Resolve the method reference to get the target method. Note: resolve() returns the Manifold-generated
+    // telescoping method (which has only the required params), not the original optional-params method.
+    return methodRefElem instanceof PsiMethodReferenceExpression methodRef
+        && methodRef.resolve() instanceof ManExtensionMethodBuilder;
+  }
+
+  private PsiElement findMethodReferenceExpression( PsiElement elem )
+  {
+    PsiElement csr = elem;
+    while( csr != null )
+    {
+      if( csr instanceof PsiMethodReferenceExpression )
+      {
+        return csr;
+      }
+      csr = csr.getParent();
+    }
+    return null;
+  }
+
+  /**
+   * Filter "Cannot resolve method" errors when the method reference targets a method or constructor with
+   * optional parameters. In this case, IntelliJ fails to resolve the method reference (resolve() returns null)
+   * because it does not see a matching telescoping method, even though the reference is valid since Manifold
+   * generates telescoping methods that allow the method to be called with fewer arguments.
+   *
+   * <p>Unlike {@link #filterMethodRefWithOptionalParams}, which handles the "Bad return type in method reference"
+   * case where resolve() returns the generated telescoping method, this handles the case where resolution fails
+   * entirely. Since resolve() returns null, we locate the target method/constructor by name and check whether it
+   * has optional parameters, so that genuine "Cannot resolve method" errors are still reported.
+   */
+  private boolean filterCannotResolveMethodRefWithOptionalParams( HighlightInfo hi, PsiElement elem, PsiElement firstElem )
+  {
+    String description = hi.getDescription();
+    if( description == null )
+    {
+      return false;
+    }
+
+    // Check for "Cannot resolve method" error
+    if( !description.startsWith( "Cannot resolve method" ) &&
+        !description.startsWith( "无法解析方法" ) )
+    {
+      return false;
+    }
+
+    // Find the method reference expression
+    PsiElement methodRefElem = findMethodReferenceExpression( elem );
+    if( !(methodRefElem instanceof PsiMethodReferenceExpression methodRef) )
+    {
+      return false;
+    }
+
+    // If the reference resolves normally, it is not a resolution failure and should not be filtered here
+    if( methodRef.resolve() != null )
+    {
+      return false;
+    }
+
+    // Determine the target method/constructor and check whether it has optional parameters
+    PsiMethod targetMethod = resolveMethodRefTarget( methodRef );
+    return targetMethod != null && ParamsMaker.hasOptionalParams( targetMethod );
+  }
+
+  /**
+   * Resolves the target method or constructor of a method reference expression by name, without relying on
+   * {@link PsiMethodReferenceExpression#resolve()} (which returns null when resolution fails).
+   *
+   * <p>For a constructor reference such as {@code Foo::new}, the reference name is {@code new} and the qualifier
+   * resolves to the target class. For a method reference such as {@code bar::process} or {@code Foo::staticMethod},
+   * the reference name is the method name and the qualifier identifies the receiver/type.
+   */
+  private @Nullable PsiMethod resolveMethodRefTarget( PsiMethodReferenceExpression methodRef )
+  {
+    // PsiMethodReferenceExpression extends PsiReferenceExpression, so the reference name and qualifier
+    // are accessed directly on the method reference expression
+    String methodName = methodRef.getReferenceName();
+    if( methodName == null )
+    {
+      return null;
+    }
+
+    PsiExpression qualifier = methodRef.getQualifierExpression();
+    if( qualifier == null )
+    {
+      // unqualified reference (e.g. within the same class); cannot reliably determine the target
+      return null;
+    }
+
+    // Determine the target class from the qualifier. For a constructor reference, the qualifier is a reference
+    // to a class (not an expression with an inferred type), so getType() returns null
+    // and we must resolve the qualifier reference directly to a PsiClass. For an instance/method reference such
+    // as bar::process, the qualifier has a type, so we resolve the class from that type.
+    PsiClass targetClass = null;
+    PsiType qualifierType = qualifier.getType();
+    if( qualifierType != null )
+    {
+      targetClass = PsiUtil.resolveClassInType( qualifierType );
+    }
+    if( targetClass == null && qualifier instanceof PsiReferenceExpression qualifierRef )
+    {
+      PsiElement resolved = qualifierRef.resolve();
+      if( resolved instanceof PsiClass resolvedClass )
+      {
+        targetClass = resolvedClass;
+      }
+    }
+    if( targetClass == null )
+    {
+      return null;
+    }
+
+    if( "new".equals( methodName ) )
+    {
+      // constructor reference: find a constructor of the target class with optional parameters
+      for( PsiMethod ctor : targetClass.getConstructors() )
+      {
+        if( ParamsMaker.hasOptionalParams( ctor ) )
+        {
+          return ctor;
+        }
+      }
+      return null;
+    }
+
+    // method reference: find a method with the given name that has optional parameters
+    for( PsiMethod method : targetClass.findMethodsByName( methodName, true ) )
+    {
+      if( ParamsMaker.hasOptionalParams( method ) )
+      {
+        return method;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Filter "Incompatible types" errors where the found type is a method reference that targets a method or
+   * constructor with optional parameters. In this case, IntelliJ cannot convert the method reference to the
+   * target functional interface (because it does not see a matching telescoping method), so it reports the
+   * assignment as an incompatible-types error, e.g.:
+   *
+   * <pre>Incompatible types. Found: '&lt;method reference&gt;', required: 'java.util.function.BiFunction&lt;...&gt;'</pre>
+   *
+   * <p>The distinguishing marker is the {@code Found: '<method reference>'} portion of the message, which only
+   * appears when the expression is a method reference. We only suppress the error when the method reference's
+   * target actually has optional parameters, so genuine incompatible-types errors are still reported.
+   */
+  private boolean filterIncompatibleTypesWithMethodRefWithOptionalParams( HighlightInfo hi, PsiElement elem, PsiElement firstElem )
+  {
+    String description = hi.getDescription();
+    if( description == null )
+    {
+      return false;
+    }
+
+    // Check for "Incompatible types" error involving a method reference
+    if( !(description.contains( "Incompatible types" ) || description.contains( "不兼容的类型" )) ||
+        !description.contains( "<method reference>" ) )
+    {
+      return false;
+    }
+
+    // Find the method reference expression
+    PsiElement methodRefElem = findMethodReferenceExpression( elem );
+    if( !(methodRefElem instanceof PsiMethodReferenceExpression methodRef) )
+    {
+      return false;
+    }
+
+    // Determine the target method/constructor and check whether it has optional parameters
+    PsiMethod targetMethod = resolveMethodRefTarget( methodRef );
+    return targetMethod != null && ParamsMaker.hasOptionalParams( targetMethod );
   }
 
   private boolean filterFieldIsNotInitializedInInterfaceError( HighlightInfo hi, PsiElement elem )
