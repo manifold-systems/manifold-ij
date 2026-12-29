@@ -27,6 +27,7 @@ import com.intellij.lang.java.JavaLanguage;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.*;
+import com.intellij.psi.search.PsiShortNamesCache;
 import com.intellij.psi.impl.source.PsiClassReferenceType;
 import com.intellij.psi.impl.source.PsiJavaFileBaseImpl;
 import com.intellij.psi.impl.source.tree.java.*;
@@ -296,6 +297,11 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
 
     if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
+    {
+      return false;
+    }
+
+    if( EnumRecordStyleFilter.filter( hi, elem, ManProject.getModule( file ) ) )
     {
       return false;
     }
@@ -1365,4 +1371,5 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
     return (PsiMethodCallExpression)csr;
   }
+
 }

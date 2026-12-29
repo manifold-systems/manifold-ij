@@ -170,6 +170,7 @@
     <annotator language="JAVA" implementationClass="manifold.ij.extensions.SelfUsageAnnotator"/>
     <annotator language="JAVA" implementationClass="manifold.ij.extensions.JailbreakUsageAnnotator"/>
     <annotator language="JAVA" implementationClass="manifold.ij.extensions.MiscAnnotator"/>
+    <annotator language="JAVA" implementationClass="manifold.ij.extensions.EnumRecordStyleAnnotator"/>
     <enterHandlerDelegate implementation="manifold.ij.extensions.PreprocessorEnterHandler" order="first"/>
     <daemon.highlightInfoFilter implementation="manifold.ij.extensions.ManHighlightInfoFilter"/>
     <daemon.highlightInfoFilter implementation="manifold.ij.extensions.ManPropertiesHighlightInfoFilter"/>
