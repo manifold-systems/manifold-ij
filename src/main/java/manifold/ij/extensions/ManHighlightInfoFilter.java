@@ -75,10 +75,6 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
   private static final Set<String> PROPERTY_ANNO_FQNS =
     Set.of( val.class.getTypeName(), var.class.getTypeName(), set.class.getTypeName(), get.class.getTypeName() );
 
-
-  private static final Set<String> PROPERTY_GETTER_ANNO_FQNS =
-    Set.of( val.class.getTypeName(), get.class.getTypeName() );
-
   /**
    * Override to filter errors related to type incompatibilities arising from a
    * manifold extension adding an interface to an existing classpath class (as opposed
@@ -796,19 +792,23 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     // interface name out of the (potentially localized) message.
     Set<PsiClass> implementedInterfaces = collectImplementedInterfaces( psiClass );
 
-    // For each implemented interface, check whether it declares a Manifold getter property (e.g., @val/@get)
-    // whose accessor is satisfied by one of the record's components (matching both name and type). If every
-    // getter property is satisfied, the error is spurious (Manifold generates the bridge accessor), so suppress
-    // it. The bridge accessor (e.g., getFoo()) delegates to the component's implicit accessor (foo()), so the
+    // For each implemented interface, check whether it declares a Manifold property whose accessor is satisfied
+    // by one of the record's components (matching both name and type). If every property is satisfied, the error
+    // is spurious (Manifold generates the bridge accessor), so suppress it.
+    // The bridge accessor (e.g., getFoo()) delegates to the component's implicit accessor (foo()), so the
     // component name is compared directly against the property field name.
     for( PsiClass iface : implementedInterfaces )
     {
       for( PsiField field : iface.getAllFields() )
       {
-        if( !hasPropertyGetterAnnotation( field ) )
+        if( !hasPropertyAnnotation( field ) )
         {
-          // not a getter-generating property, irrelevant to this error
+          // not a property, irrelevant to this error
           continue;
+        }
+        if( hasAnnotation( field, set.class )) {
+          // records have no mutable properties, so this is always a real error
+          return false;
         }
         if( !recordComponentSatisfiesAccessor( psiClass, PropertyMaker.getterName( field ), field.getType() ) )
         {
@@ -997,15 +997,6 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     return PROPERTY_ANNO_FQNS.contains( anno.getQualifiedName() );
   }
 
-  private static boolean hasPropertyGetterAnnotation( PsiField field )
-  {
-    return Arrays.stream( field.getAnnotations() ).anyMatch( ManHighlightInfoFilter::isPropertyGetterAnnotation );
-  }
-
-  private static boolean isPropertyGetterAnnotation( PsiAnnotation anno )
-  {
-    return PROPERTY_GETTER_ANNO_FQNS.contains( anno.getQualifiedName() );
-  }
 
   private static boolean containedInTupleExpr( PsiElement origin, PsiElement elem )
   {
