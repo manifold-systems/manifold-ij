@@ -37,6 +37,7 @@ import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.PsiUtil;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -62,10 +63,8 @@ import manifold.rt.api.util.ManClassUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-
 import static com.intellij.psi.impl.source.tree.ChildRole.OPERATION_SIGN;
 import static manifold.ij.extensions.ManAugmentProvider.KEY_MAN_INTERFACE_EXTENSIONS;
-
 
 /**
  * Unfortunately IJ doesn't provide a way to augment a type with interfaces, so we are stuck with suppressing errors
@@ -75,6 +74,10 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
 
   private static final Set<String> PROPERTY_ANNO_FQNS =
     Set.of( val.class.getTypeName(), var.class.getTypeName(), set.class.getTypeName(), get.class.getTypeName() );
+
+
+  private static final Set<String> PROPERTY_GETTER_ANNO_FQNS =
+    Set.of( val.class.getTypeName(), get.class.getTypeName() );
 
   /**
    * Override to filter errors related to type incompatibilities arising from a
@@ -296,6 +299,11 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
 
     if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
+    {
+      return false;
+    }
+
+    if( filterRecordPropertyImplementsInterfaceError( hi, elem ) )
     {
       return false;
     }
@@ -764,6 +772,114 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     return false;
   }
 
+  /**
+   * Suppress "Class 'X' must implement abstract method 'getFoo()' in 'Y'" errors for records that implement an
+   * interface declaring a property (e.g., {@code @val String foo}) whose accessor is satisfied by a record
+   * component. Manifold adds a bridge method (e.g., {@code getFoo()}), so the interface's property accessor
+   * is considered implemented.
+   */
+  private boolean filterRecordPropertyImplementsInterfaceError( HighlightInfo hi, PsiElement elem )
+  {
+    String description = hi.getDescription();
+    if( description == null || !description.contains( "must implement abstract method" ) )
+    {
+      return false;
+    }
+
+    PsiClass psiClass = PsiTreeUtil.getParentOfType( elem, PsiClass.class );
+    if( psiClass == null || !psiClass.isRecord() )
+    {
+      return false;
+    }
+
+    // Resolve the interfaces the record actually implements directly from the PSI rather than parsing the
+    // interface name out of the (potentially localized) message.
+    Set<PsiClass> implementedInterfaces = collectImplementedInterfaces( psiClass );
+
+    // For each implemented interface, check whether it declares a Manifold getter property (e.g., @val/@get)
+    // whose accessor is satisfied by one of the record's components (matching both name and type). If every
+    // getter property is satisfied, the error is spurious (Manifold generates the bridge accessor), so suppress
+    // it. The bridge accessor (e.g., getFoo()) delegates to the component's implicit accessor (foo()), so the
+    // component name is compared directly against the property field name.
+    for( PsiClass iface : implementedInterfaces )
+    {
+      for( PsiField field : iface.getAllFields() )
+      {
+        if( !hasPropertyGetterAnnotation( field ) )
+        {
+          // not a getter-generating property, irrelevant to this error
+          continue;
+        }
+        if( !recordComponentSatisfiesAccessor( psiClass, PropertyMaker.getterName( field ), field.getType() ) )
+        {
+          // a getter property is not satisfied by any record component, so the error is legitimate
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Collects all interfaces implemented (directly or transitively) by the given class, resolved from the PSI.
+   */
+  private static Set<PsiClass> collectImplementedInterfaces( PsiClass psiClass )
+  {
+    Set<PsiClass> result = new HashSet<>();
+    collectImplementedInterfaces( psiClass, result );
+    return result;
+  }
+
+  private static void collectImplementedInterfaces( PsiClass psiClass, Set<PsiClass> acc )
+  {
+    if( psiClass == null )
+    {
+      return;
+    }
+    for( PsiClassType ifaceType : psiClass.getImplementsListTypes() )
+    {
+      PsiClass iface = ifaceType.resolve();
+      if( iface != null && acc.add( iface ) )
+      {
+        // recurse into super-interfaces
+        collectImplementedInterfaces( iface, acc );
+      }
+    }
+  }
+
+  /**
+   * Checks whether the record has a component whose implicit accessor matches the given accessor method name
+   * and whose type is compatible with the property's type.
+   */
+  private static boolean recordComponentSatisfiesAccessor( PsiClass recordClass, String getterName, @Nullable PsiType propertyType )
+  {
+    for( PsiRecordComponent component : recordClass.getRecordComponents() )
+    {
+      if( PropertyMaker.getterName( component ).equals( getterName ) &&
+          typesCompatible( component.getType(), propertyType ) )
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Checks whether a record component type is compatible with the property type. The component type must be
+   * assignable to (or the same as) the property type, so that the generated bridge getter returns a value of the
+   * expected type.
+   */
+  private static boolean typesCompatible( @Nullable PsiType componentType, @Nullable PsiType propertyType )
+  {
+    if( componentType == null || propertyType == null )
+    {
+      // can't determine types, be conservative and treat as compatible
+      return true;
+    }
+    return propertyType.isAssignableFrom( componentType );
+  }
+
   private boolean filterFieldIsNotInitializedInInterfaceError( HighlightInfo hi, PsiElement elem )
   {
     PsiField psiField = getPsiField( elem );
@@ -879,6 +995,16 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
   private boolean isPropertyAnnotation( PsiAnnotation anno )
   {
     return PROPERTY_ANNO_FQNS.contains( anno.getQualifiedName() );
+  }
+
+  private static boolean hasPropertyGetterAnnotation( PsiField field )
+  {
+    return Arrays.stream( field.getAnnotations() ).anyMatch( ManHighlightInfoFilter::isPropertyGetterAnnotation );
+  }
+
+  private static boolean isPropertyGetterAnnotation( PsiAnnotation anno )
+  {
+    return PROPERTY_GETTER_ANNO_FQNS.contains( anno.getQualifiedName() );
   }
 
   private static boolean containedInTupleExpr( PsiElement origin, PsiElement elem )
