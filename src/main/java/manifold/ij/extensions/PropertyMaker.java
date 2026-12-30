@@ -325,7 +325,7 @@ class PropertyMaker
     {
       // interface: static non-initialized property MUST provide user-defined getter
       reportError( _field, MSG_MISSING_INTERFACE_STATIC_PROPERTY_ACCESSOR.get(
-        _psiClass.getName(), getGetterName( true ) + "() : " + _field.getType().getCanonicalText(), _field.getName() ) );
+        _psiClass.getName(), getGetterName() + "() : " + _field.getType().getCanonicalText(), _field.getName() ) );
     }
 
     return getter;
@@ -338,7 +338,7 @@ class PropertyMaker
       _field.getModifierList().hasExplicitModifier( PsiModifier.STATIC ), propAccess );
     modifierList.addAnnotation( _field.getAnnotation( Deprecated.class.getTypeName() ) );
     ManPsiElementFactory factory = ManPsiElementFactory.instance();
-    String methodName = getGetterName( true );
+    String methodName = getGetterName();
     return factory.createLightMethod( ManProject.getModule( _psiClass ), _psiClass.getManager(), methodName, modifierList )
       .withMethodReturnType( _field.getType() )
       .withContainingClass( _psiClass )
@@ -774,10 +774,23 @@ class PropertyMaker
     }
   }
 
-  private String getGetterName( @SuppressWarnings( "SameParameterValue" ) boolean isOk )
+  private String getGetterName()
   {
-    String name = _field.getName();
-    if( isOk && PsiTypes.booleanType().equals( _field.getType() ) )
+    return getterName( _field );
+  }
+
+  /**
+   * Computes the accessor name Manifold generates for the given property field, e.g. "getFoo", or "isFoo" for
+   * boolean properties (or the field name itself if it already starts with "is" followed by an uppercase char).
+   */
+  static String getterName( PsiVariable field )
+  {
+    String name = field.getName();
+    if( name == null )
+    {
+      return null;
+    }
+    if( PsiTypes.booleanType().equals( field.getType() ) )
     {
       if( startsWithIs( name ) )
       {
@@ -793,7 +806,7 @@ class PropertyMaker
     return "set" + ManStringUtil.capitalize( _field.getName() );
   }
 
-  private boolean startsWithIs( String name )
+  private static boolean startsWithIs( String name )
   {
     return name.length() > 2 && name.startsWith( "is" ) && Character.isUpperCase( name.charAt( 2 ) );
   }
