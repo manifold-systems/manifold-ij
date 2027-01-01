@@ -410,9 +410,42 @@ public class TupleNamedArgsUtil
         continue;
       }
 
+      // unwrap a named tuple value to its underlying value expression
+      if( tupleArg instanceof ManPsiTupleValueExpression tupleValue )
+      {
+        tupleArg = tupleValue.getValue();
+      }
+      if( tupleArg == null )
+      {
+        continue;
+      }
 
       PsiType argType = useNewExprSubstitutor( psiNewExpr, newExprArg.getType() );
       PsiType paramType = useNewExprSubstitutor( psiNewExpr, param.getType() );
+
+      if( tupleArg instanceof PsiLambdaExpression lambda && paramType != null )
+      {
+        // A lambda argument cannot be typed by the standard resolver in this context -- the generated
+        // `new $paramsClass(...)` expression carries the lambda's text but has no functional interface target,
+        // so the lambda's type is null and the assignability check below would produce a bogus
+        // "Incompatible types: '<lambda expression>' cannot be converted to ..." error. Instead, resolve the
+        // expected functional interface type from the target method/constructor parameter (matching the tuple
+        // label against the parameter name) and check the lambda's arity against the abstract method's
+        // parameter count.
+        if( !isAssignableLambdaToParamType( lambda, paramType ) )
+        {
+          TextRange tupleItemRange = getTupleItemRange( tupleExpr, tupleArgIndex, param.getName() );
+          if( tupleItemRange != null )
+          {
+            holder.newAnnotation( HighlightSeverity.ERROR, "Incompatible types: '<lambda expression>' cannot be converted to '" +
+                paramType.getPresentableText() + "'" )
+              .range( tupleItemRange )
+              .create();
+          }
+        }
+        continue;
+      }
+
       if( /*argType != null && paramType != null && */!isAssignable( paramType, argType ) )
       {
         TextRange tupleItemRange = getTupleItemRange( tupleExpr, tupleArgIndex, param.getName() );
@@ -426,6 +459,49 @@ public class TupleNamedArgsUtil
       }
     }
   }
+  /**
+   * Checks whether the given lambda expression is compatible with the given parameter type, which is expected to
+   * be a functional interface type (e.g. {@code BiFunction<Integer, String, Boolean>}).
+   *
+   * <p>The standard resolver cannot type a lambda used as a named tuple argument because the generated
+   * {@code new $paramsClass(...)} expression has no functional interface target for the lambda, so this check
+   * resolves the functional interface type from the parameter type and verifies the lambda's arity against the
+   * abstract method's parameter count.
+   *
+   * @param lambda    the lambda expression used as a named tuple argument
+   * @param paramType the target parameter type, expected to be a functional interface
+   * @return true if the lambda's arity matches the abstract method's parameter count, false otherwise
+   */
+  private static boolean isAssignableLambdaToParamType( PsiLambdaExpression lambda, PsiType paramType )
+  {
+    PsiClass functionalInterface = PsiUtil.resolveClassInType( paramType );
+    if( functionalInterface == null )
+    {
+      // not a class type -- cannot determine compatibility, assume compatible
+      return true;
+    }
+
+    // find the functional interface's abstract method (e.g., apply, accept, call)
+    PsiMethod abstractMethod = null;
+    for( PsiMethod method : functionalInterface.getMethods() )
+    {
+      if( method.hasModifierProperty( PsiModifier.ABSTRACT ) )
+      {
+        abstractMethod = method;
+        break;
+      }
+    }
+    if( abstractMethod == null )
+    {
+      // not a functional interface -- cannot determine compatibility, assume compatible
+      return true;
+    }
+
+    int lambdaParamCount = lambda.getParameterList().getParameters().length;
+    int abstractParamCount = abstractMethod.getParameterList().getParameters().length;
+    return lambdaParamCount == abstractParamCount;
+  }
+
   private static PsiType useNewExprSubstitutor( PsiNewExpression psiNewExpr, PsiType type )
   {
     if( type == null )

@@ -28,6 +28,7 @@ import com.intellij.psi.impl.source.tree.java.ExpressionPsiElement;
 import com.intellij.psi.tree.ChildRoleBase;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.util.IncorrectOperationException;
+import manifold.ij.util.ManTupleLambdaUtil;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -65,7 +66,26 @@ public class ManPsiTupleValueExpressionImpl extends ExpressionPsiElement impleme
   @Override
   public @Nullable PsiType getType()
   {
-    return getValue() == null ? null : getValue().getType();
+    PsiExpression value = getValue();
+    if( value == null )
+    {
+      return null;
+    }
+
+    // When the value is a lambda, resolve the expected functional interface type from the tuple's context
+    // (matching the tuple label against the target method/constructor parameter name) so that the lambda
+    // parameter types can be properly inferred. This enables content assist and type resolution for lambda
+    // parameters in named tuple arguments.
+    if( value instanceof PsiLambdaExpression && getLabel() != null )
+    {
+      PsiType functionalInterfaceType = ManTupleLambdaUtil.resolveFunctionalInterfaceType( this );
+      if( functionalInterfaceType != null )
+      {
+        return functionalInterfaceType;
+      }
+    }
+
+    return value.getType();
   }
 
   @Override

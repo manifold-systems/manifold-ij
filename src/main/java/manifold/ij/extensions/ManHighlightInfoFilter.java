@@ -57,6 +57,7 @@ import manifold.ij.psi.ManExtensionMethodBuilder;
 import manifold.ij.psi.ManLightMethodBuilder;
 import manifold.ij.template.psi.ManTemplateJavaFile;
 import manifold.ij.util.ManPsiUtil;
+import manifold.ij.util.ManTupleLambdaUtil;
 import manifold.internal.javac.ManAttr;
 import manifold.rt.api.util.ManClassUtil;
 import org.jetbrains.annotations.NotNull;
@@ -296,6 +297,11 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
 
     if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
+    {
+      return false;
+    }
+
+    if( filterNamedArgumentMethodRefOrLambdaError( hi, firstElem ) )
     {
       return false;
     }
@@ -724,7 +730,7 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     return false;
   }
 
-  private static Pattern paramsClassPattern = Pattern.compile( "\\$([a-zA-Z_$][a-zA-Z_$0-9]*)_(_[a-zA-Z_$][a-zA-Z_$0-9]*)" );
+  private static final Pattern paramsClassPattern = ManTupleLambdaUtil.PARAMS_CLASS_PATTERN;
   private boolean filterParamsClassErrors( HighlightInfo hi, PsiElement elem, PsiElement firstElem )
   {
     if( containedInTupleExpr( elem, elem ) )
@@ -773,6 +779,221 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
     return descriptionStartsAndEndsWith( hi, "Field '", "' might not have been initialized")
            && isElementInInterface( elem ) && hasPropertyAnnotation( psiField );
+  }
+
+  /**
+   * Suppresses false errors reported by the standard Java highlighter when a method reference or lambda expression
+   * is used as a named argument in a tuple expression (e.g., `new Foo(fooFunction: String::length)` or
+   * `new Foo(fooFunction: s -> s.length())`).
+   *
+   * The standard Java parser doesn't understand Manifold's named argument syntax within tuple expressions, so it
+   * incorrectly reports errors like:
+   * - "Method reference expression is not expected here"
+   * - "Unexpected lambda expression"
+   * - "Cannot resolve method 'length()'" (when the lambda body or method ref target is misinterpreted)
+   *
+   * @param hi the highlight info to filter
+   * @param firstElem the first element at the highlight start offset
+   * @return true if the error should be suppressed, false otherwise
+   */
+  private boolean filterNamedArgumentMethodRefOrLambdaError( HighlightInfo hi, PsiElement firstElem )
+  {
+    String description = hi.getDescription();
+    if( description == null )
+    {
+      return false;
+    }
+
+    // Check for the specific error messages related to method references and lambdas in named arguments
+    boolean isMethodRefError = description.contains( "Method reference expression is not expected here" ) ||
+                               description.contains( "方法引用表达式不应出现在这里" );
+    boolean isUnexpectedLambdaError = description.contains( "Unexpected lambda expression" ) ||
+                                      description.contains( "意外的 lambda 表达式" );
+    boolean isCannotResolveMethodError = description.startsWith( "Cannot resolve method" ) ||
+                                         description.startsWith( "无法解析方法" );
+
+    if( !isMethodRefError && !isUnexpectedLambdaError && !isCannotResolveMethodError )
+    {
+      return false;
+    }
+
+    // Check if we're inside a tuple expression with a named argument
+    // The structure is: ManPsiTupleExpression -> ManPsiTupleValueExpression -> value (which could be a method ref or lambda)
+    ManPsiTupleExpression tupleExpr = PsiTreeUtil.getParentOfType( firstElem, ManPsiTupleExpression.class );
+    if( tupleExpr == null )
+    {
+      return false;
+    }
+
+    // Check the tuple expression's children for a labeled tuple value with a method ref or lambda
+    for( PsiElement child : tupleExpr.getChildren() )
+    {
+      if( child instanceof ManPsiTupleValueExpression tupleValue && tupleValue.getLabel() != null )
+      {
+        PsiExpression value = tupleValue.getValue();
+        if( value instanceof PsiMethodReferenceExpression methodRef )
+        {
+          // For "Cannot resolve method" errors, verify the method reference actually resolves
+          return !isCannotResolveMethodError || methodRef.resolve() != null;
+        }
+        if( value instanceof PsiLambdaExpression lambda )
+        {
+          if( !isCannotResolveMethodError )
+          {
+            // Parser artifacts like "Unexpected lambda expression" are always suppressed
+            return true;
+          }
+          // For "Cannot resolve method" errors, check if the method call inside the lambda body
+          // actually resolves. If it does, the error is a parser artifact from the named argument
+          // syntax. If it doesn't, it's a real error that should remain.
+          // We need to infer the lambda parameter types from the context to resolve the method call.
+          PsiMethodCallExpression methodCall = PsiTreeUtil.getParentOfType( firstElem, PsiMethodCallExpression.class );
+          if( methodCall == null )
+          {
+            return false;
+          }
+          // Try to resolve the method call by inferring lambda parameter types
+          return resolveMethodCallInLambda( methodCall, lambda, tupleValue ) != null;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Attempts to resolve a method call inside a lambda body by inferring the lambda parameter types
+   * from the functional interface context.
+   *
+   * @param methodCall the method call expression to resolve
+   * @param lambda the lambda expression containing the method call
+   * @param tupleValue the named tuple value expression whose value is the lambda
+   * @return the resolved method, or null if the method call cannot be resolved
+   */
+  @Nullable
+  private PsiMethod resolveMethodCallInLambda( PsiMethodCallExpression methodCall, PsiLambdaExpression lambda,
+                                               ManPsiTupleValueExpression tupleValue )
+  {
+    // First, try the standard resolution
+    PsiMethod resolved = methodCall.resolveMethod();
+    if( resolved != null )
+    {
+      return resolved;
+    }
+
+    if( tupleValue.getLabel() == null )
+    {
+      return null;
+    }
+
+    // Resolve the functional interface type (e.g. Function<String, Integer>) from the tuple's target
+    // method/constructor, matching the tuple label against the target parameter name. This handles
+    // Manifold-generated params classes (e.g. `$constructor__fooFunction`), whose constructor has no
+    // abstract method, by unwrapping to the original user-defined method/constructor.
+    PsiType functionalInterfaceType = ManTupleLambdaUtil.resolveFunctionalInterfaceType( tupleValue );
+    if( functionalInterfaceType == null )
+    {
+      return null;
+    }
+
+    // Infer the concrete type of the lambda parameter that the method call is invoked on (e.g. String for the
+    // first parameter of Function<String, Integer>, Integer for the second parameter of
+    // BiFunction<String, Integer, Boolean>), substituting type arguments
+    int paramIndex = getLambdaParamIndexForMethodCall( lambda, methodCall );
+    if( paramIndex < 0 )
+    {
+      return null;
+    }
+    PsiType lambdaParamType = ManTupleLambdaUtil.resolveLambdaParameterType( functionalInterfaceType, paramIndex );
+    if( lambdaParamType == null )
+    {
+      return null;
+    }
+
+    // Resolve the class of the lambda parameter type (e.g., String)
+    PsiClass paramClass = PsiUtil.resolveClassInType( lambdaParamType );
+    if( paramClass == null )
+    {
+      return null;
+    }
+
+    // Now check if the method call in the lambda body would resolve
+    String methodName = methodCall.getMethodExpression().getReferenceName();
+    if( methodName == null )
+    {
+      return null;
+    }
+
+    PsiExpression[] expressions = methodCall.getArgumentList().getExpressions();
+
+    // Find methods by name
+    PsiMethod[] methods = paramClass.findMethodsByName( methodName, true );
+
+    for( PsiMethod method : methods )
+    {
+      PsiParameter[] methodParams = method.getParameterList().getParameters();
+
+      // Check parameter count
+      if( methodParams.length != expressions.length )
+      {
+        continue;
+      }
+
+      // Check parameter types
+      boolean matches = true;
+      for( int i = 0; i < methodParams.length; i++ )
+      {
+        PsiType paramTypeItem = methodParams[i].getType();
+        PsiType argType = expressions[i].getType();
+
+        if( argType == null || !TypeConversionUtil.isAssignable( paramTypeItem, argType ) )
+        {
+          matches = false;
+          break;
+        }
+      }
+
+      if( matches )
+      {
+        // Found the method
+        return method;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Returns the index of the lambda parameter that the given method call is invoked on, or -1 if the call's
+   * qualifier does not resolve to one of the lambda's parameters. For example, in {@code (t, s) -> s.length() * 2}
+   * the call {@code s.length()} is invoked on the lambda's second parameter, so the index is 1.
+   */
+  private static int getLambdaParamIndexForMethodCall( PsiLambdaExpression lambda, PsiMethodCallExpression methodCall )
+  {
+    PsiParameter[] params = lambda.getParameterList().getParameters();
+    if( params.length == 0 )
+    {
+      return -1;
+    }
+
+    PsiExpression qualifier = methodCall.getMethodExpression().getQualifierExpression();
+    if( qualifier == null )
+    {
+      // unqualified call -- not invoked on a lambda parameter
+      return -1;
+    }
+
+    PsiElement resolved = qualifier instanceof PsiReferenceExpression ref ? ref.resolve() : null;
+    if( resolved instanceof PsiParameter resolvedParam )
+    {
+      for( int i = 0; i < params.length; i++ )
+      {
+        if( params[i] == resolvedParam )
+        {
+          return i;
+        }
+      }
+    }
+    return -1;
   }
 
   private boolean filterLinkFieldIsNeverUsedError( HighlightInfo hi, PsiElement elem )
