@@ -63,7 +63,7 @@ public class ManTupleLambdaUtil
   /**
    * Pattern for matching Manifold-generated params class names such as {@code $mymethodname__param1_param2}.
    */
-  public static final Pattern PARAMS_CLASS_PATTERN =
+  private static final Pattern PARAMS_CLASS_PATTERN =
     Pattern.compile( "\\$([a-zA-Z_$][a-zA-Z_$0-9]*)_(_[a-zA-Z_$][a-zA-Z_$0-9]*)" );
 
   private ManTupleLambdaUtil()
@@ -76,9 +76,18 @@ public class ManTupleLambdaUtil
    */
   public static boolean isParamsClass( @Nullable PsiClass psiClass )
   {
-    String name = psiClass == null ? null : psiClass.getName();
-    return name != null && PARAMS_CLASS_PATTERN.matcher( name ).find();
+    return psiClass != null && isParamsClass(psiClass.getName());
   }
+
+  /**
+   * Returns true if the given class name is a Manifold-generated params class name,
+   * identified by its {@code $...__...} name pattern.
+   */
+  public static boolean isParamsClass( @Nullable String className )
+  {
+    return className != null && PARAMS_CLASS_PATTERN.matcher( className ).find();
+  }
+
 
   /**
    * If the given method is a Manifold-generated params class constructor/method (e.g. {@code $constructor__fooFunction}),
