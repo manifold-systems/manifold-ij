@@ -83,7 +83,7 @@ import static manifold.ij.util.ManPsiGenerationUtil.*;
  */
 public class ManAugmentProvider extends PsiAugmentProvider
 {
-  static final Key<List<String>> KEY_MAN_INTERFACE_EXTENSIONS = new Key<>( "MAN_INTERFACE_EXTENSIONS" );
+  public static final Key<List<String>> KEY_MAN_INTERFACE_EXTENSIONS = new Key<>( "MAN_INTERFACE_EXTENSIONS" );
   static final Key<CachedValue<List<PsiMethod>>> KEY_CACHED_AUGMENTS = new Key<>( "CACHED_AUGMENTS" );
 
   private final Map<Project, ExtensionClassPsiListener> _mapExtClassListeners = new ConcurrentHashMap<>();

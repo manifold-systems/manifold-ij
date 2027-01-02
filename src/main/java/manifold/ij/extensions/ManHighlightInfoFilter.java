@@ -39,11 +39,8 @@ import com.intellij.psi.util.PsiUtil;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import com.intellij.psi.util.TypeConversionUtil;
-import com.intellij.refactoring.util.RefactoringUtil;
 import manifold.ext.parts.rt.api.link;
 import manifold.ext.parts.rt.api.part;
 import manifold.ext.props.rt.api.get;
@@ -53,6 +50,7 @@ import manifold.ext.props.rt.api.val;
 import manifold.ext.props.rt.api.var;
 import manifold.ext.rt.api.Jailbreak;
 import manifold.ij.core.*;
+import manifold.ij.extensions.highlightInfoFilter.NamedParamsFilter;
 import manifold.ij.psi.ManExtensionMethodBuilder;
 import manifold.ij.psi.ManLightMethodBuilder;
 import manifold.ij.template.psi.ManTemplateJavaFile;
@@ -290,12 +288,12 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
       return false;
     }
 
-    if( filterParamsClassErrors( hi, elem, firstElem ) )
+    if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
     {
       return false;
     }
 
-    if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
+    if( NamedParamsFilter.filter( hi, elem, firstElem ) )
     {
       return false;
     }
@@ -724,46 +722,6 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     return false;
   }
 
-  private static Pattern paramsClassPattern = Pattern.compile( "\\$([a-zA-Z_$][a-zA-Z_$0-9]*)_(_[a-zA-Z_$][a-zA-Z_$0-9]*)" );
-  private boolean filterParamsClassErrors( HighlightInfo hi, PsiElement elem, PsiElement firstElem )
-  {
-    if( containedInTupleExpr( elem, elem ) )
-    {
-      if( hi.getDescription().contains( "<lambda parameter>" ) )
-      {
-        // bogus error wrt lambda arg to optional params method
-        return true;
-      }
-
-      // pattern for matching manifold-params generated params class names such as $mymethodname__param1_param2.
-      // basically, filtering out error messages concerning params method bc we do error checking on args wrt original
-      // user-defined method, not generated one
-      Matcher m = paramsClassPattern.matcher( hi.getDescription() );
-      return m.find();
-    }
-
-    // allow for @Override on opt params method if it has at least on telescoping method that that overrides
-    if( elem instanceof PsiAnnotation &&
-      Override.class.getTypeName().equals( ((PsiAnnotation)elem).getQualifiedName() ) )
-    {
-      PsiMethod enclosingMethod = RefactoringUtil.getEnclosingMethod( elem );
-      if( enclosingMethod != null && ParamsMaker.hasOptionalParams( enclosingMethod ) )
-      {
-        PsiClass psiClass = enclosingMethod.getContainingClass();
-        if( psiClass != null )
-        {
-          // opt params method has at least one telescoping overload that overrides a super method
-          return psiClass.getMethods().stream()
-            .anyMatch( m -> m instanceof ManExtensionMethodBuilder manMeth &&
-              manMeth.getTargetMethod().equals( enclosingMethod ) &&
-              !manMeth.findSuperMethods().isEmpty() );
-        }
-      }
-    }
-
-    return false;
-  }
-
   private boolean filterFieldIsNotInitializedInInterfaceError( HighlightInfo hi, PsiElement elem )
   {
     PsiField psiField = getPsiField( elem );
@@ -881,18 +839,7 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     return PROPERTY_ANNO_FQNS.contains( anno.getQualifiedName() );
   }
 
-  private static boolean containedInTupleExpr( PsiElement origin, PsiElement elem )
-  {
-    if( elem == null )
-    {
-      return false;
-    }
-    if( elem instanceof ManPsiTupleExpression )
-    {
-      return elem.getTextRange().contains( origin.getTextRange() );
-    }
-    return containedInTupleExpr( origin, elem.getParent() );
-  }
+
 
   private boolean filterUsageOfApiNewerThanError( HighlightInfo hi, PsiElement elem, PsiElement firstElem )
   {

@@ -189,6 +189,9 @@
     <languageInjector implementation="manifold.ij.extensions.ManStringLiteralTemplateInjector" order="first"/>
     <implicitUsageProvider implementation="manifold.ij.extensions.ManStringLiteralTemplateUsageProvider"/>
     <targetElementEvaluator language="TEXT" implementationClass="manifold.ij.extensions.ManTextElementEvaluator"/>
+    <!-- ManTupleLambdaCompletionContributor must run BEFORE ManJavaCompletionContributor: the latter ends with
+         result.stopHere(), so elements added by contributors running after it are dropped/unrendered. -->
+    <completion.contributor language="JAVA" implementationClass="manifold.ij.extensions.ManTupleLambdaCompletionContributor" order="first"/>
     <completion.contributor language="JAVA" implementationClass="manifold.ij.extensions.ManJavaCompletionContributor" order="first"/>
     <codeInsight.parameterInfo language="JAVA" implementationClass="manifold.ij.extensions.ManMethodParameterInfoHandler" order="first"/>
     <iconProvider implementation="manifold.ij.extensions.PropertiesIconProvider"/>

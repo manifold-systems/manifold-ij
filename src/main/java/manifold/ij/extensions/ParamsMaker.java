@@ -51,7 +51,7 @@ import static manifold.ij.util.ManPsiGenerationUtil.makePsiMethod;
 import static manifold.ij.util.ManPsiGenerationUtil.plantMethodInPsiClass;
 import static manifold.ij.util.ManPsiGenerationUtil.plantInnerClassInPsiClass;
 
-class ParamsMaker
+public class ParamsMaker
 {
   private final AnnotationHolder _holder;
   private final LinkedHashMap<String, PsiMember> _augFeatures;
