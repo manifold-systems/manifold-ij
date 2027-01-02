@@ -72,6 +72,62 @@ import java.util.Map;
  *       functional interface (see {@link ManTupleLambdaUtil#resolveFunctionalInterfaceType} and
  *       {@link ManTupleLambdaUtil#resolveLambdaParameterType}).</li>
  * </ul>
+ *
+ * <h2>Examples</h2>
+ *
+ * <p>Given this constructor with optional parameters:
+ * <pre>{@code
+ * public static class Foo {
+ *     public Foo(Function<String, Integer> fooFunction = String::length,
+ *                BiFunction<String, Integer, String> fooBiFunction = String::substring,
+ *                Consumer<String> fooConsumer = System.out::println,
+ *                Supplier<String> fooSupplier = () -> "5",
+ *                Runnable fooRunnable = () -> {}) {
+ *     }
+ * }
+ * }</pre>
+ *
+ * <h3>No errors -- supplying named parameters</h3>
+ * <pre>{@code
+ * new Foo(fooFunction: (s) -> s.length() * 2);       // s is String, returns int -> Integer
+ * new Foo(fooFunction: (s) -> 2);                     // s is String, returns int literal -> Integer
+ * new Foo(fooFunction: String::length);               // method reference
+ * new Foo(fooBiFunction: (s, t) -> s.substring(t));   // s is String, t is Integer
+ * new Foo(fooBiFunction: (s, t) -> { return s.substring(t); });  // block lambda
+ * new Foo(fooConsumer: s -> System.out.println(s.length() * 2)); // void lambda
+ * new Foo(fooConsumer: String::length);               // method reference
+ * new Foo(fooSupplier: () -> "2");                    // no-arg lambda returning String
+ * new Foo(fooConsumer: s -> {});                      // empty void lambda
+ * new Foo(fooRunnable: () -> {});                     // void no-arg lambda
+ *
+ * // method reference stored in a variable
+ * Function<String, Integer> fooFunction = String::length;
+ * new Foo(fooFunction: fooFunction);                  // variable reference
+ * }</pre>
+ *
+ * <h3>Real errors -- default values</h3>
+ * <p>Type mismatches in the default values of optional parameters are still flagged:
+ * <pre>{@code
+ * public static class Foo {
+ *     public Foo(Function<String, Integer> fooFunction = String::chars,             // IntStream is not assignable to Integer
+ *                BiFunction<String, Integer, Integer> fooBiFunction = String::substring,  // String is not assignable to Integer
+ *                Supplier<String> fooSupplier = () -> 5) {                          // int is not assignable to String
+ *     }
+ * }
+ * }</pre>
+ *
+ * <h3>Real errors -- supplying named parameters</h3>
+ * <p>Genuine type errors in supplied arguments are preserved:
+ * <pre>{@code
+ * new Foo(fooFunction: (s) -> "2");                   // String is not assignable to Integer
+ * new Foo(fooBiFunction: (s, t) -> 2);                // int is not assignable to String
+ * new Foo(fooBiFunction: (s, t) -> t);                // Integer is not assignable to String
+ * new Foo(fooBiFunction: (s, t) -> s.length() * 2);   // int is not assignable to String
+ * new Foo(fooConsumer: s -> "2");                      // Consumer expects void, not String
+ * new Foo(fooSupplier: () -> 2);                       // int is not assignable to String
+ * new Foo(fooFunction: Function.identity());           // Function<T,T> is not Function<String,Integer>
+ * new Foo(fooConsumer: s -> s.length() * 2);           // expression lambda returns int, Consumer expects void
+ * }</pre>
  */
 public class NamedParamsFilter {
 
