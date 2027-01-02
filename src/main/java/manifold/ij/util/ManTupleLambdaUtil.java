@@ -336,7 +336,7 @@ public class ManTupleLambdaUtil
    * @return the concrete type of the lambda parameter, or {@code null} if it cannot be resolved
    */
   @Nullable
-  public static PsiType resolveLambdaParameterType( @NotNull PsiType functionalInterfaceType, int paramIndex )
+  public static PsiType resolveLambdaParameterType( @Nullable PsiType functionalInterfaceType, int paramIndex )
   {
     PsiClass functionalInterface = PsiUtil.resolveClassInType( functionalInterfaceType );
     if( functionalInterface == null )

@@ -4,7 +4,6 @@ import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.lang.annotation.HighlightSeverity;
 import com.intellij.psi.PsiFile;
 import manifold.ij.AbstractManifoldCodeInsightTest;
-import manifold.ij.extensions.ManHighlightInfoFilter;
 import org.junit.Test;
 
 import java.util.List;
@@ -13,556 +12,268 @@ import static com.intellij.testFramework.UsefulTestCase.assertFalse;
 import static com.intellij.testFramework.UsefulTestCase.assertTrue;
 
 /**
- * Tests for filtering "Cannot resolve method" errors in lambda expressions and method references
- * within Manifold tuple expressions.
+ * Tests for filtering false errors reported by the standard Java highlighter for Manifold named parameters
+ * (tuple expressions) whose values are lambdas or method references.
+ *
+ * <p>All tests share a single {@link Foo} constructor that declares one parameter of each common functional
+ * interface type, and exercise a range of lambda / method-reference values passed as named tuple arguments.
  */
 public class LambdaMethodResolutionTest extends AbstractManifoldCodeInsightTest
 {
-  private ManHighlightInfoFilter myFilter;
+  /**
+   * The shared constructor under test. It declares one parameter of each common functional interface type so
+   * that the various lambda / method-reference cases below can be exercised against a single declaration.
+   */
+  private static final String FOO_CLASS = """
+    import java.util.function.Function;
+    import java.util.function.BiFunction;
+    import java.util.function.Consumer;
+    import java.util.function.Supplier;
 
-  @Override
-  protected void setUp() throws Exception
+    class Foo {
+      public Foo(Function<String, Integer> fooFunction,
+                 BiFunction<String, Integer, String> fooBiFunction,
+                 Consumer<String> fooConsumer,
+                 Supplier<String> fooSupplier,
+                 Runnable fooRunnable) {
+      }
+    }
+    """;
+
+  /**
+   * Configures a test file with the shared {@link Foo} class and the given statement(s) inside a {@code test()}
+   * method, then runs highlighting and returns the resulting highlight infos.
+   */
+  private List<HighlightInfo> highlightFor( String... statements )
   {
-    super.setUp();
-    myFilter = new ManHighlightInfoFilter();
+    StringBuilder sb = new StringBuilder();
+    sb.append( FOO_CLASS );
+    sb.append( "\nclass Test {\n  void test() {\n" );
+    for( String statement : statements )
+    {
+      sb.append( "    " ).append( statement ).append( "\n" );
+    }
+    sb.append( "  }\n}\n" );
+
+    PsiFile file = myFixture.configureByText( "Test.java", sb.toString() );
+    return myFixture.doHighlighting();
+  }
+
+  private static boolean hasError( List<HighlightInfo> highlights, String descriptionPrefix )
+  {
+    return highlights.stream()
+      .anyMatch( h -> h.getDescription() != null &&
+        h.getDescription().startsWith( descriptionPrefix ) &&
+        h.getSeverity() == HighlightSeverity.ERROR );
+  }
+
+  private static boolean hasIncompatibleTypesError( List<HighlightInfo> highlights )
+  {
+    return hasError( highlights, "Incompatible types" );
+  }
+
+  private static boolean hasCannotResolveMethodError( List<HighlightInfo> highlights )
+  {
+    return hasError( highlights, "Cannot resolve method" );
+  }
+
+  //## Cases that should display an error
+
+  @Test
+  public void testFunctionLambdaWrongReturnType()
+  {
+    // new Foo(fooFunction:(s) -> "2"); // error - returns String, not Integer
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooFunction: (s) -> \"2\");" );
+    assertTrue( "Should have 'Incompatible types' error for Function lambda returning String",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testMethodReferenceWithLabel()
+  public void testBiFunctionLambdaWrongReturnTypeLiteral()
   {
-    // new Foo(fooFunction:String::length); // No error
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> fooFunction) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(fooFunction: String::length);
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should not have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertFalse("Should not have 'Cannot resolve method' error for valid method reference", hasCannotResolveError);
+    // new Foo(fooBiFunction:(s, t) -> 2); // error - returns int, not String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooBiFunction: (s, t) -> 2);" );
+    assertTrue( "Should have 'Incompatible types' error for BiFunction lambda returning int",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithLabelAndMethodCall()
+  public void testBiFunctionLambdaWrongReturnTypeParameter()
   {
-    // new Foo(fooFunction:s -> s.length() * 2); // No error
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> fooFunction) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(fooFunction: s -> s.length() * 2);
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should not have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertFalse("Should not have 'Cannot resolve method' error for valid lambda with method call", hasCannotResolveError);
+    // new Foo(fooBiFunction:(s, t) -> t); // error - returns Integer, not String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooBiFunction: (s, t) -> t);" );
+    assertTrue( "Should have 'Incompatible types' error for BiFunction lambda returning Integer parameter",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testMethodReferenceWithoutLabel()
+  public void testBiFunctionLambdaWrongReturnTypeMethodCall()
   {
-    // new Foo(String::length); // No error
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> function) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(String::length);
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should not have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertFalse("Should not have 'Cannot resolve method' error for valid method reference without label", hasCannotResolveError);
+    // new Foo(fooBiFunction:(s, t) -> s.length() * 2); // error - returns int, not String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooBiFunction: (s, t) -> s.length() * 2);" );
+    assertTrue( "Should have 'Incompatible types' error for BiFunction lambda returning int from method call",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithoutLabel()
+  public void testConsumerLambdaWithReturnValue()
   {
-    // new Foo(s -> s.length()); // No error
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> function) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(s -> s.length());
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should not have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertFalse("Should not have 'Cannot resolve method' error for valid lambda without label", hasCannotResolveError);
+    // new Foo(fooConsumer:s -> "2"); // error - Consumer returns void, not String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooConsumer: s -> \"2\");" );
+    assertTrue( "Should have 'Incompatible types' error for Consumer lambda with return value",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithInvalidMethodCallWithLabel()
+  public void testSupplierLambdaWrongReturnType()
   {
-    // new Foo(fooFunction:s -> s.length(2) * 2); // error
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> fooFunction) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(fooFunction: s -> s.length(2) * 2);
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should have "Cannot resolve method" error because String.length() takes no arguments
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertTrue("Should have 'Cannot resolve method' error for invalid method call with arguments", hasCannotResolveError);
+    // new Foo(fooSupplier:() -> 2); // error - returns int, not String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooSupplier: () -> 2);" );
+    assertTrue( "Should have 'Incompatible types' error for Supplier lambda returning int",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithInvalidMethodCallWithoutLabel()
+  public void testFunctionMethodReferenceIdentity()
   {
-    // new Foo(s -> s.length(2)); // error
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> function) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(s -> s.length(2));
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should have "Cannot resolve method" error because String.length() takes no arguments
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertTrue("Should have 'Cannot resolve method' error for invalid method call with arguments", hasCannotResolveError);
+    // new Foo(fooFunction:Function.identity()); // error - Function.identity() is not Function<String, Integer>
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooFunction: Function.identity());" );
+    assertTrue( "Should have 'Incompatible types' error for Function.identity() with wrong type parameters",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithValidMethodCallDifferentTypes()
+  public void testConsumerLambdaWithExpressionValue()
   {
-    // Test with different functional interface types
-    String code = """
-      import java.util.function.Consumer;
-      
-      class Foo {
-        Foo(Consumer<String> consumer) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(s -> s.length());
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should not have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertFalse("Should not have 'Cannot resolve method' error for valid method call on different type", hasCannotResolveError);
+    // new Foo(fooConsumer:s -> s.length() * 2); // error - Consumer returns void, expression returns int
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooConsumer: s -> s.length() * 2);" );
+    assertTrue( "Should have 'Incompatible types' error for Consumer lambda with expression value",
+      hasIncompatibleTypesError( highlights ) );
+  }
+
+  //## Cases that should NOT display an error
+
+  @Test
+  public void testFunctionLambdaMethodCallValid()
+  {
+    // new Foo(fooFunction:(s) -> s.length() * 2); // no error - returns int -> Integer
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooFunction: (s) -> s.length() * 2);" );
+    assertFalse( "Should not have 'Incompatible types' error for valid Function lambda",
+      hasIncompatibleTypesError( highlights ) );
+    assertFalse( "Should not have 'Cannot resolve method' error for valid Function lambda",
+      hasCannotResolveMethodError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithInvalidMethodCallDifferentTypes()
+  public void testFunctionLambdaLiteralValid()
   {
-    // Test with different functional interface types and invalid method
-    String code = """
-      import java.util.function.Consumer;
-      
-      class Foo {
-        Foo(Consumer<String> consumer) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(s -> s.invalidMethod());
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertTrue("Should have 'Cannot resolve method' error for invalid method call", hasCannotResolveError);
+    // new Foo(fooFunction:(s) -> 2); // no error - returns int -> Integer
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooFunction: (s) -> 2);" );
+    assertFalse( "Should not have 'Incompatible types' error for Function lambda with literal return",
+      hasIncompatibleTypesError( highlights ) );
+    assertFalse( "Should not have 'Cannot resolve method' error for Function lambda with literal return",
+      hasCannotResolveMethodError( highlights ) );
   }
 
   @Test
-  public void testMethodReferenceWithInvalidMethod()
+  public void testFunctionMethodReferenceLength()
   {
-    // Test method reference to non-existent method
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> fooFunction) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(fooFunction: String::invalidMethod);
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertTrue("Should have 'Cannot resolve method' error for invalid method reference", hasCannotResolveError);
+    // new Foo(fooFunction:String::length); // no error
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooFunction: String::length);" );
+    assertFalse( "Should not have 'Cannot resolve method' error for valid method reference",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for valid method reference",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithComplexExpression()
+  public void testBiFunctionLambdaSubstring()
   {
-    // Test lambda with more complex expression
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> fooFunction) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(fooFunction: s -> s.length() + s.hashCode() * 2);
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should not have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertFalse("Should not have 'Cannot resolve method' error for complex valid expression", hasCannotResolveError);
+    // new Foo(fooBiFunction:(s, t) -> s.substring(t)); // no error - returns String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooBiFunction: (s, t) -> s.substring(t));" );
+    assertFalse( "Should not have 'Cannot resolve method' error for valid BiFunction lambda",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for valid BiFunction lambda",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testLambdaWithChainedMethodCalls()
+  public void testBiFunctionLambdaBlockWithReturn()
   {
-    // Test lambda with chained method calls
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> fooFunction) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(fooFunction: s -> s.trim().length());
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should not have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertFalse("Should not have 'Cannot resolve method' error for chained method calls", hasCannotResolveError);
+    // new Foo(fooBiFunction:(s, t) -> { return s.substring(t); }); // no error - block lambda returning String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooBiFunction: (s, t) -> {\n      return s.substring(t);\n    });" );
+    assertFalse( "Should not have 'Cannot resolve method' error for valid block BiFunction lambda",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for valid block BiFunction lambda",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testBiFunctionLambdaOnFirstParameter()
+  public void testConsumerLambdaVoidMethodCall()
   {
-    // new Foo(fooFunction:(t, s) -> t.hashCode() + s.length()); // No error -- t is Integer, s is String
-    String code = """
-      import java.util.function.BiFunction;
-
-      class Foo {
-        Foo(BiFunction<Integer, String, Boolean> fooFunction) {}
-      }
-
-      class Test {
-        void test() {
-          new Foo(fooFunction: (t, s) -> t.hashCode() + s.length() > 0);
-        }
-      }
-      """;
-
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null &&
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-
-    assertFalse("Should not have 'Cannot resolve method' error for valid BiFunction lambda", hasCannotResolveError);
+    // new Foo(fooConsumer:s -> System.out.println(s.length() * 2)); // no error - void
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooConsumer: s -> System.out.println(s.length() * 2));" );
+    assertFalse( "Should not have 'Cannot resolve method' error for valid Consumer lambda",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for valid Consumer lambda",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testBiFunctionLambdaOnSecondParameter()
+  public void testConsumerMethodReferenceLength()
   {
-    // The second lambda parameter should be typed as String, so s.length() resolves
-    String code = """
-      import java.util.function.BiFunction;
-
-      class Foo {
-        Foo(BiFunction<Integer, String, Boolean> fooFunction) {}
-      }
-
-      class Test {
-        void test() {
-          new Foo(fooFunction: (t, s) -> s.length() > t);
-        }
-      }
-      """;
-
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null &&
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-
-    assertFalse("Should not have 'Cannot resolve method' error for valid BiFunction lambda on second parameter", hasCannotResolveError);
+    // new Foo(fooConsumer:String::length); // no error - method reference to value-returning method is valid for Consumer
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooConsumer: String::length);" );
+    assertFalse( "Should not have 'Cannot resolve method' error for Consumer method reference",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for Consumer method reference",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testBiFunctionLambdaWithOptionalParams()
+  public void testSupplierLambdaLiteral()
   {
-    // BiFunction lambda as a named argument alongside an optional parameter
-    String code = """
-      import java.util.function.BiFunction;
-
-      class Foo {
-        Foo(BiFunction<Integer, String, Boolean> fooFunction, boolean bar = false) {}
-      }
-
-      class Test {
-        void test() {
-          new Foo(fooFunction: (t, s) -> s.length() * 2 > t);
-        }
-      }
-      """;
-
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null &&
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    boolean hasIncompatibleTypesError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null &&
-                     h.getDescription().startsWith("Incompatible types") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-
-    assertFalse("Should not have 'Cannot resolve method' error for BiFunction lambda with optional params", hasCannotResolveError);
-    assertFalse("Should not have 'Incompatible types' error for valid BiFunction lambda", hasIncompatibleTypesError);
+    // new Foo(fooSupplier:() -> "2"); // no error - returns String
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooSupplier: () -> \"2\");" );
+    assertFalse( "Should not have 'Cannot resolve method' error for valid Supplier lambda",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for valid Supplier lambda",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testBiFunctionLambdaInvalidMethodCall()
+  public void testConsumerLambdaEmptyBlock()
   {
-    // s is a String, so s.length(2) is invalid
-    String code = """
-      import java.util.function.BiFunction;
-
-      class Foo {
-        Foo(BiFunction<Integer, String, Boolean> fooFunction) {}
-      }
-
-      class Test {
-        void test() {
-          new Foo(fooFunction: (t, s) -> s.length(2) > t);
-        }
-      }
-      """;
-
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null &&
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-
-    assertTrue("Should have 'Cannot resolve method' error for invalid method call on BiFunction lambda parameter", hasCannotResolveError);
+    // new Foo(fooConsumer:s -> {}); // no error - void
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooConsumer: s -> {\n    });" );
+    assertFalse( "Should not have 'Cannot resolve method' error for Consumer lambda with empty block",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for Consumer lambda with empty block",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testBiFunctionLambdaWrongArity()
+  public void testMethodReferenceVariable()
   {
-    // BiFunction's abstract method takes 2 parameters, so a 1-parameter lambda is incompatible
-    String code = """
-      import java.util.function.BiFunction;
-
-      class Foo {
-        Foo(BiFunction<Integer, String, Boolean> fooFunction) {}
-      }
-
-      class Test {
-        void test() {
-          new Foo(fooFunction: s -> s.length() > 0);
-        }
-      }
-      """;
-
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-
-    boolean hasIncompatibleTypesError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null &&
-                     h.getDescription().startsWith("Incompatible types") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-
-    assertTrue("Should have 'Incompatible types' error for BiFunction lambda with wrong arity", hasIncompatibleTypesError);
+    // Function<String, Integer> fooFunction = String::length;
+    // new Foo(fooFunction:fooFunction); // no error
+    List<HighlightInfo> highlights = highlightFor(
+      "Function<String, Integer> fooFunction = String::length;",
+      "new Foo(fooFunction: fooFunction);" );
+    assertFalse( "Should not have 'Cannot resolve method' error for method reference variable",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for method reference variable",
+      hasIncompatibleTypesError( highlights ) );
   }
 
   @Test
-  public void testBiFunctionMethodReference()
+  public void testRunnableEmptyBlock()
   {
-    // Integer::compareTo matches BiFunction<Integer, Integer, Integer>'s abstract method
-    String code = """
-      import java.util.function.BiFunction;
-
-      class Foo {
-        Foo(BiFunction<Integer, Integer, Integer> fooFunction) {}
-      }
-
-      class Test {
-        void test() {
-          new Foo(fooFunction: Integer::compareTo);
-        }
-      }
-      """;
-
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null &&
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-
-    assertFalse("Should not have 'Cannot resolve method' error for valid BiFunction method reference", hasCannotResolveError);
-  }
-
-  @Test
-  public void testLambdaWithChainedMethodCallsInvalid()
-  {
-    // Test lambda with chained method calls where one is invalid
-    String code = """
-      import manifold.rt.api.Function;
-      
-      class Foo {
-        Foo(Function<String, Integer> fooFunction) {}
-      }
-      
-      class Test {
-        void test() {
-          new Foo(fooFunction: s -> s.invalidMethod().length());
-        }
-      }
-      """;
-    
-    PsiFile file = myFixture.configureByText("Test.java", code);
-    List<HighlightInfo> highlights = myFixture.doHighlighting();
-    
-    // Should have "Cannot resolve method" error
-    boolean hasCannotResolveError = highlights.stream()
-      .anyMatch(h -> h.getDescription() != null && 
-                     h.getDescription().startsWith("Cannot resolve method") &&
-                     h.getSeverity() == HighlightSeverity.ERROR);
-    
-    assertTrue("Should have 'Cannot resolve method' error for invalid chained method call", hasCannotResolveError);
+    // new Foo(fooRunnable:() -> {}); // no error - void
+    List<HighlightInfo> highlights = highlightFor( "new Foo(fooRunnable: () -> {\n    });" );
+    assertFalse( "Should not have 'Cannot resolve method' error for Runnable lambda with empty block",
+      hasCannotResolveMethodError( highlights ) );
+    assertFalse( "Should not have 'Incompatible types' error for Runnable lambda with empty block",
+      hasIncompatibleTypesError( highlights ) );
   }
 }

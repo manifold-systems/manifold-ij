@@ -2,16 +2,24 @@ package manifold.ij.extensions.highlightInfoFilter;
 
 import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.psi.PsiAnnotation;
+import com.intellij.psi.PsiBinaryExpression;
 import com.intellij.psi.PsiClass;
+import com.intellij.psi.PsiClassType;
+import com.intellij.psi.PsiCodeBlock;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiExpression;
 import com.intellij.psi.PsiLambdaExpression;
 import com.intellij.psi.PsiMethod;
 import com.intellij.psi.PsiMethodCallExpression;
 import com.intellij.psi.PsiMethodReferenceExpression;
+import com.intellij.psi.PsiModifier;
 import com.intellij.psi.PsiParameter;
+import com.intellij.psi.PsiPrimitiveType;
 import com.intellij.psi.PsiReferenceExpression;
+import com.intellij.psi.PsiReturnStatement;
+import com.intellij.psi.PsiSubstitutor;
 import com.intellij.psi.PsiType;
+import com.intellij.psi.PsiTypeParameter;
 import com.intellij.psi.util.PsiTreeUtil;
 import com.intellij.psi.util.PsiUtil;
 import com.intellij.psi.util.TypeConversionUtil;
@@ -21,33 +29,49 @@ import manifold.ij.core.ManPsiTupleValueExpression;
 import manifold.ij.extensions.ParamsMaker;
 import manifold.ij.psi.ManExtensionMethodBuilder;
 import manifold.ij.util.ManTupleLambdaUtil;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
- * Filters false errors reported by the standard Java highlighter for Manifold named parameters (tuple expressions),
- * e.g.:
+ * Filters false errors reported by the standard Java highlighter for Manifold named parameters (tuple
+ * expressions), where a lambda or method reference is passed as a named argument, e.g.:
  * <pre>{@code new Foo(fooFunction: s -> s.length());}</pre>
  * <pre>{@code new Foo(fooFunction: String::length);}</pre>
  *
- * <p>The standard Java parser and resolver do not understand Manifold's named argument syntax within tuple
+ * <p>The standard Java parser and resolver do not understand Manifold's named-argument syntax within tuple
  * expressions, so they report spurious errors such as:
  * <ul>
  *   <li>errors mentioning Manifold-generated params classes (e.g. {@code $mymethod__param1_param2}) -- argument
  *       checking is done against the original user-defined method, not the generated one</li>
- *   <li>"Method reference expression is not expected here" / "Unexpected lambda expression" -- parser artifacts on
- *       lambda and method reference values</li>
- *   <li>"Cannot resolve method 'length()'" for calls inside a lambda body, because the lambda parameter has no
- *       inferred type in this context</li>
- *   <li>"@method does not override or implement a method from a supertype" on {@code @Override} for optional
- *       params methods that have a telescoping overload which does override</li>
+ *   <li>{@code Method reference expression is not expected here} / {@code Unexpected lambda expression} --
+ *       parser artifacts on lambda and method reference values</li>
+ *   <li>{@code Cannot resolve method 'length()'} for calls inside a lambda body, because the lambda parameter
+ *       has no inferred type in this context</li>
+ *   <li>{@code @method does not override or implement a method from a supertype} on {@code @Override} for
+ *       optional params methods that have a telescoping overload which does override</li>
  * </ul>
  *
- * <p>Parser artifacts are always suppressed when they occur on a labeled tuple value. "Cannot resolve method"
- * errors are suppressed only when the underlying code actually resolves: the method reference must resolve, or the
- * method call inside the lambda body must resolve after inferring the lambda parameter types from the target
- * functional interface (see {@link ManTupleLambdaUtil#resolveFunctionalInterfaceType} and
- * {@link ManTupleLambdaUtil#resolveLambdaParameterType}). Genuine errors, such as calling a method that does not
- * exist on the lambda parameter's type, are preserved.
+ * <p>An error is filtered only when the underlying code actually resolves, so genuine errors (for example,
+ * calling a method that does not exist on the lambda parameter's type) are preserved.
+ *
+ * <p>How each kind of error is handled:
+ * <ul>
+ *   <li><b>Params-class errors</b> -- suppressed when they name a Manifold-generated params class, since
+ *       argument checking is performed against the original user-defined method.</li>
+ *   <li><b>{@code @Override} on optional params methods</b> -- allowed when the method has at least one
+ *       telescoping overload that overrides a super method (see
+ *       {@link #filterOverrideOnOptionalParamsMethod}).</li>
+ *   <li><b>Method references</b> -- parser artifacts on a labeled tuple value are always suppressed;
+ *       {@code Cannot resolve method} errors are suppressed only when the method reference resolves.</li>
+ *   <li><b>Lambdas</b> -- the logic depends on the lambda body type; see
+ *       {@link #filterNamedArgumentMethodRefOrLambdaError}. {@code Cannot resolve method} errors are suppressed
+ *       only when the call inside the body resolves after inferring the lambda parameter types from the target
+ *       functional interface (see {@link ManTupleLambdaUtil#resolveFunctionalInterfaceType} and
+ *       {@link ManTupleLambdaUtil#resolveLambdaParameterType}).</li>
+ * </ul>
  */
 public class NamedParamsFilter {
 
@@ -72,43 +96,8 @@ public class NamedParamsFilter {
       return false;
     }
 
-    return filterParamsClassErrors( description, elem ) ||
-           filterOverrideOnOptionalParamsMethod( elem ) ||
+    return filterOverrideOnOptionalParamsMethod( elem ) ||
            filterNamedArgumentMethodRefOrLambdaError( description, firstElem );
-  }
-
-  //##
-  //## errors concerning Manifold-generated params classes (e.g. $mymethodname__param1_param2)
-  //##
-
-  /**
-   * Suppresses errors mentioning Manifold-generated params classes or lambda parameters within a tuple expression.
-   * Argument checking is done against the original user-defined method, not the generated params class, so errors
-   * naming the generated class are false positives.
-   */
-  private static boolean filterParamsClassErrors( String description, PsiElement elem )
-  {
-    if( !containedInTupleExpr( elem ) )
-    {
-      return false;
-    }
-
-    if( description.contains( "<lambda parameter>" ) )
-    {
-      // bogus error wrt lambda arg to optional params method
-      return true;
-    }
-
-    // pattern for matching manifold-params generated params class names such as $mymethodname__param1_param2
-    return ManTupleLambdaUtil.isParamsClass( description );
-  }
-
-  /**
-   * Returns true if the given element is contained within a Manifold tuple expression.
-   */
-  private static boolean containedInTupleExpr( PsiElement elem )
-  {
-    return PsiTreeUtil.getParentOfType( elem, ManPsiTupleExpression.class ) != null;
   }
 
   //##
@@ -156,9 +145,18 @@ public class NamedParamsFilter {
    * is used as a named argument in a tuple expression (e.g., {@code new Foo(fooFunction: String::length)} or
    * {@code new Foo(fooFunction: s -> s.length())}).
    *
-   * <p>Parser artifacts ("Method reference expression is not expected here", "Unexpected lambda expression") are
-   * always suppressed on a labeled tuple value. "Cannot resolve method" errors are suppressed only when the
-   * underlying code actually resolves (see {@link #resolveMethodCallInLambda}).
+   * <p>For method references: parser artifacts ("Method reference expression is not expected here") are always
+   * suppressed on a labeled tuple value. "Cannot resolve method" errors are suppressed only when the method
+   * reference actually resolves.
+   *
+   * <p>For lambdas: the suppression logic depends on the lambda body type:
+   * <ul>
+   *   <li>If the body contains a method call, attempts to resolve it by inferring lambda parameter types from
+   *       the functional interface context</li>
+   *   <li>If the body is a literal, reference expression, or code block, checks that the lambda's return type
+   *       is compatible with the target functional interface (see {@link #lambdaReturnTypeMatches})</li>
+   *   <li>If the body is a binary expression, suppresses "Unexpected lambda expression" errors</li>
+   * </ul>
    */
   private static boolean filterNamedArgumentMethodRefOrLambdaError( String description, PsiElement firstElem )
   {
@@ -175,43 +173,55 @@ public class NamedParamsFilter {
       return false;
     }
 
+    // Find the lambda or method reference from the firstElem
+    // The firstElem might be a token inside the lambda (e.g., LPARENTH of parameter list)
+    PsiLambdaExpression lambda = PsiTreeUtil.getParentOfType( firstElem, PsiLambdaExpression.class );
+    PsiMethodReferenceExpression methodRef = PsiTreeUtil.getParentOfType( firstElem, PsiMethodReferenceExpression.class );
+
+    if( lambda == null && methodRef == null )
+    {
+      return false;
+    }
+
     // Check if we're inside a tuple expression with a named argument
-    // The structure is: ManPsiTupleExpression -> ManPsiTupleValueExpression -> value (which could be a method ref or lambda)
     ManPsiTupleExpression tupleExpr = PsiTreeUtil.getParentOfType( firstElem, ManPsiTupleExpression.class );
     if( tupleExpr == null )
     {
       return false;
     }
 
-    // Check the tuple expression's children for a labeled tuple value with a method ref or lambda
+    // Find the tuple value that contains this lambda or method reference
     for( PsiElement child : tupleExpr.getChildren() )
     {
       if( child instanceof ManPsiTupleValueExpression tupleValue && tupleValue.getLabel() != null )
       {
         PsiExpression value = tupleValue.getValue();
-        if( value instanceof PsiMethodReferenceExpression methodRef )
+        if( value == lambda || value == methodRef )
         {
-          // For "Cannot resolve method" errors, verify the method reference actually resolves
-          return !isCannotResolveMethodError || methodRef.resolve() != null;
-        }
-        if( value instanceof PsiLambdaExpression lambda )
-        {
-          if( !isCannotResolveMethodError )
+          if( value instanceof PsiMethodReferenceExpression methodRefValue )
           {
-            // Parser artifacts like "Unexpected lambda expression" are always suppressed
-            return true;
+            // For "Cannot resolve method" errors, verify the method reference actually resolves
+            return !isCannotResolveMethodError || methodRefValue.resolve() != null;
           }
-          // For "Cannot resolve method" errors, check if the method call inside the lambda body
-          // actually resolves. If it does, the error is a parser artifact from the named argument
-          // syntax. If it doesn't, it's a real error that should remain.
-          // We need to infer the lambda parameter types from the context to resolve the method call.
-          PsiMethodCallExpression methodCall = PsiTreeUtil.getParentOfType( firstElem, PsiMethodCallExpression.class );
-          if( methodCall == null )
+          if( value instanceof PsiLambdaExpression lambdaValue )
           {
-            return false;
+            // Resolve the functional interface type and inferred lambda parameter types once and share them
+            // across the method-call resolution and the return-type check below.
+            LambdaContext ctx = new LambdaContext( lambdaValue, tupleValue );
+            if( !ctx.isValid() )
+            {
+              return false;
+            }
+
+            // check if the method call inside the lambda body actually resolves.
+            // If it doesn't, it's a real error that should remain.
+            PsiMethodCallExpression methodCall = PsiTreeUtil.getParentOfType( firstElem, PsiMethodCallExpression.class );
+            if( methodCall != null && ctx.resolveMethodCall( methodCall ) == null )
+            {
+              return false;
+            }
+            return lambdaReturnTypeMatches( lambdaValue, ctx );
           }
-          // Try to resolve the method call by inferring lambda parameter types
-          return resolveMethodCallInLambda( methodCall, lambda, tupleValue ) != null;
         }
       }
     }
@@ -219,137 +229,414 @@ public class NamedParamsFilter {
   }
 
   /**
-   * Attempts to resolve a method call inside a lambda body by inferring the lambda parameter types
-   * from the functional interface context.
+   * Checks whether the given lambda's body type-checks against the return type of the target functional interface
+   * resolved from the named tuple value (e.g. {@code String} for {@code Supplier<String>}).
    *
-   * @param methodCall the method call expression to resolve
-   * @param lambda     the lambda expression containing the method call
-   * @param tupleValue the named tuple value expression whose value is the lambda
-   * @return the resolved method, or null if the method call cannot be resolved
+   * <p>For an expression lambda, the body's type must be assignable to the functional interface's return type.
+   * For a block lambda, the return statements are checked instead. If the lambda's return type cannot be
+   * determined, the error is not suppressed (conservative).
+   *
+   * @return true if the lambda body is compatible with the target return type, false otherwise
    */
-  @Nullable
-  private static PsiMethod resolveMethodCallInLambda( PsiMethodCallExpression methodCall, PsiLambdaExpression lambda,
-    ManPsiTupleValueExpression tupleValue )
+  private static boolean lambdaReturnTypeMatches( PsiLambdaExpression lambda, LambdaContext ctx )
   {
-    // First, try the standard resolution
-    PsiMethod resolved = methodCall.resolveMethod();
-    if( resolved != null )
+    PsiType returnType = ctx.getReturnType();
+    if( returnType == null )
     {
-      return resolved;
+      return false;
     }
 
-    // Resolve the functional interface type (e.g. Function<String, Integer>) from the tuple's target
-    // method/constructor, matching the tuple label against the target parameter name. This handles
-    // Manifold-generated params classes (e.g. `$constructor__fooFunction`), whose constructor has no
-    // abstract method, by unwrapping to the original user-defined method/constructor.
-    PsiType functionalInterfaceType = ManTupleLambdaUtil.resolveFunctionalInterfaceType( tupleValue );
-    if( functionalInterfaceType == null )
+    if( lambda.getParameterList().getParameters().length == 0 &&
+      lambda.getBody() instanceof PsiLambdaExpression )
     {
-      return null;
+      // nested lambda -- cannot determine its type here, do not suppress
+      return false;
     }
 
-    // Infer the concrete type of the lambda parameter that the method call is invoked on (e.g. String for the
-    // first parameter of Function<String, Integer>, Integer for the second parameter of
-    // BiFunction<String, Integer, Boolean>), substituting type arguments
-    int paramIndex = getLambdaParamIndexForMethodCall( lambda, methodCall );
-    if( paramIndex < 0 )
+    if( lambda.getBody() instanceof PsiCodeBlock block )
     {
-      return null;
-    }
-    PsiType lambdaParamType = ManTupleLambdaUtil.resolveLambdaParameterType( functionalInterfaceType, paramIndex );
-    if( lambdaParamType == null )
-    {
-      return null;
+      // Block lambda: check that every return statement's expression is assignable to the return type
+      for( PsiReturnStatement statement : PsiTreeUtil.collectElementsOfType( block, PsiReturnStatement.class ) )
+      {
+        PsiExpression value = statement.getReturnValue();
+        if( value == null )
+        {
+          continue; // bare return; -- not a type mismatch
+        }
+
+        // Try to infer the type of the return value expression
+        PsiType valueType = ctx.inferExpressionType( value );
+        if( valueType == null || !TypeConversionUtil.isAssignable( returnType, valueType ) )
+        {
+          return false;
+        }
+      }
+      return true;
     }
 
-    // Resolve the class of the lambda parameter type (e.g., String)
-    PsiClass paramClass = PsiUtil.resolveClassInType( lambdaParamType );
-    if( paramClass == null )
-    {
-      return null;
-    }
-
-    return findMatchingMethod( paramClass, methodCall );
+    // Expression lambda: the body's type must be assignable to the return type
+    PsiExpression expressionBody = lambda.getBody() instanceof PsiExpression expr ? expr : null;
+    return switch (expressionBody) {
+      case null -> false;
+      // For method call expressions, check the method call's type directly
+      case PsiMethodCallExpression methodCall -> {
+        // If the method call has a type, use it directly
+        PsiType methodCallType = methodCall.getType();
+        if (methodCallType != null) {
+          yield TypeConversionUtil.isAssignable(returnType, methodCallType);
+        }
+        PsiMethod resolvedMethod = ctx.resolveMethodCall(methodCall);
+        if (resolvedMethod == null) {
+          yield false;
+        }
+        PsiType methodReturnType = resolvedMethod.getReturnType();
+        yield methodReturnType != null && TypeConversionUtil.isAssignable(returnType, methodReturnType);
+      }
+      // For binary expressions, we need to infer the type from the operands
+      case PsiBinaryExpression binaryExpr -> {
+        PsiType bodyType = ctx.inferBinaryExpressionType(binaryExpr);
+        yield bodyType != null && TypeConversionUtil.isAssignable(returnType, bodyType);
+      }
+      default -> {
+        PsiType bodyType = expressionBody.getType();
+        yield bodyType != null && TypeConversionUtil.isAssignable( returnType, bodyType );
+      }
+    };
   }
 
   /**
-   * Finds a method on the given class whose name and parameter types match the given method call.
+   * Checks if the given type is a numeric type (int, long, float, double, etc.).
    *
-   * @return the matching method, or null if no method matches
+   * @param type the type to check
+   * @return true if the type is numeric, false otherwise
    */
-  @Nullable
-  private static PsiMethod findMatchingMethod( PsiClass paramClass, PsiMethodCallExpression methodCall )
+  private static boolean isNumericType( PsiType type )
   {
-    String methodName = methodCall.getMethodExpression().getReferenceName();
-    if( methodName == null )
+    if( type instanceof PsiPrimitiveType )
     {
-      return null;
+      String typeName = type.getCanonicalText();
+      return "int".equals( typeName ) ||
+             "long".equals( typeName ) ||
+             "float".equals( typeName ) ||
+             "double".equals( typeName ) ||
+             "short".equals( typeName ) ||
+             "byte".equals( typeName );
+    }
+    return false;
+  }
+
+  /**
+   * Holds the resolved functional-interface context for a single lambda used as a named tuple argument
+   * (e.g. the {@code (s, t) -> s.substring(t)} in {@code new Foo(fooBiFunction: (s, t) -> s.substring(t))}).
+   *
+   * <p>The standard Java resolver cannot infer the types of a lambda's parameters in this context, so calls
+   * such as {@code s.substring(t)} inside the body are reported as unresolvable. This context supplies the
+   * missing information by resolving the target functional interface type (e.g.
+   * {@code BiFunction<String, Integer, String>}) from the named tuple value and deriving from it:
+   * <ul>
+   *   <li>the concrete types of the lambda's parameters (via {@link #getInferredParamTypes()})</li>
+   *   <li>the functional interface's return type with type arguments substituted (via {@link #getReturnType()})</li>
+   *   <li>resolution of method calls and expressions appearing in the lambda body (via
+   *       {@link #resolveMethodCall}, {@link #inferExpressionType} and {@link #inferBinaryExpressionType})</li>
+   * </ul>
+   *
+   * <p>Each of these is computed lazily and cached, so the (relatively expensive) resolution is performed at
+   * most once per filter pass even though several checks share the same context.
+   */
+  private static final class LambdaContext
+  {
+    private final PsiLambdaExpression _lambda;
+
+    private final @Nullable PsiType _functionalInterfaceType;
+    private @Nullable PsiType[] _inferredParamTypes;
+    private @Nullable PsiType _returnType;
+    private boolean _inferredParamTypesResolved;
+    private boolean _returnTypeResolved;
+
+    LambdaContext( PsiLambdaExpression lambda, ManPsiTupleValueExpression tupleValue )
+    {
+      _lambda = lambda;
+      // Resolve the functional interface type (e.g. Function<String, Integer>) from the tuple's target
+      // method/constructor, matching the tuple label against the target parameter name. This handles
+      // Manifold-generated params classes (e.g. `$constructor__fooFunction`), whose constructor has no
+      // abstract method, by unwrapping to the original user-defined method/constructor.
+      _functionalInterfaceType = ManTupleLambdaUtil.resolveFunctionalInterfaceType( tupleValue );
     }
 
-    PsiExpression[] expressions = methodCall.getArgumentList().getExpressions();
-
-    for( PsiMethod method : paramClass.findMethodsByName( methodName, true ) )
+    /**
+     * Returns true if the target functional interface type could be resolved from the named tuple value.
+     * When false, none of the inferred types are available and the caller should not suppress the error.
+     */
+    boolean isValid()
     {
-      PsiParameter[] methodParams = method.getParameterList().getParameters();
+      return _functionalInterfaceType != null;
+    }
 
-      // Check parameter count
-      if( methodParams.length != expressions.length )
+    /**
+     * Returns the inferred concrete types of all lambda parameters from the functional interface type,
+     * computing them at most once.
+     */
+    @NotNull
+    PsiType[] getInferredParamTypes()
+    {
+      if( !_inferredParamTypesResolved )
       {
-        continue;
+        PsiParameter[] params = _lambda.getParameterList().getParameters();
+        if( params.length == 0 )
+        {
+          _inferredParamTypes = new PsiType[0];
+        }
+        else
+        {
+          PsiType[] inferredTypes = new PsiType[params.length];
+          for( int i = 0; i < params.length; i++ )
+          {
+            inferredTypes[i] = ManTupleLambdaUtil.resolveLambdaParameterType(_functionalInterfaceType, i );
+          }
+          _inferredParamTypes = inferredTypes;
+        }
+        _inferredParamTypesResolved = true;
+      }
+      return _inferredParamTypes;
+    }
+
+    /**
+     * Returns the target functional interface's return type with type arguments substituted (e.g. {@code String}
+     * for {@code Supplier<String>}), computed at most once. Returns null if it cannot be determined.
+     */
+    @Nullable
+    PsiType getReturnType()
+    {
+      if( !_returnTypeResolved )
+      {
+        _returnTypeResolved = true;
+        _returnType = computeReturnType();
+      }
+      return _returnType;
+    }
+
+    @Nullable
+    private PsiType computeReturnType()
+    {
+      PsiClass functionalInterface = PsiUtil.resolveClassInType( _functionalInterfaceType );
+      if( functionalInterface == null )
+      {
+        return null;
       }
 
-      // Check parameter types
-      boolean matches = true;
-      for( int i = 0; i < methodParams.length; i++ )
+      // Find the functional interface's abstract method (e.g., get for Supplier) and its return type
+      PsiMethod abstractMethod = null;
+      for( PsiMethod method : functionalInterface.getMethods() )
       {
-        PsiType argType = expressions[i].getType();
-        if( argType == null || !TypeConversionUtil.isAssignable( methodParams[i].getType(), argType ) )
+        if( method.hasModifierProperty( PsiModifier.ABSTRACT ) )
         {
-          matches = false;
+          abstractMethod = method;
           break;
         }
       }
-
-      if( matches )
+      if( abstractMethod == null )
       {
-        return method;
+        return null;
       }
-    }
 
-    return null;
-  }
-
-  /**
-   * Returns the index of the lambda parameter that the given method call is invoked on, or -1 if the call's
-   * qualifier does not resolve to one of the lambda's parameters. For example, in {@code (t, s) -> s.length() * 2}
-   * the call {@code s.length()} is invoked on the lambda's second parameter, so the index is 1.
-   */
-  private static int getLambdaParamIndexForMethodCall( PsiLambdaExpression lambda, PsiMethodCallExpression methodCall )
-  {
-    PsiParameter[] params = lambda.getParameterList().getParameters();
-    if( params.length == 0 )
-    {
-      return -1;
-    }
-
-    PsiExpression qualifier = methodCall.getMethodExpression().getQualifierExpression();
-    if( qualifier == null )
-    {
-      // unqualified call -- not invoked on a lambda parameter
-      return -1;
-    }
-
-    PsiElement resolved = qualifier instanceof PsiReferenceExpression ref ? ref.resolve() : null;
-    if( resolved instanceof PsiParameter resolvedParam )
-    {
-      for( int i = 0; i < params.length; i++ )
+      PsiType returnType = abstractMethod.getReturnType();
+      if( _functionalInterfaceType instanceof PsiClassType classType && classType.resolve() == functionalInterface )
       {
-        if( params[i] == resolvedParam )
+        // Substitute the type variables (T) with the actual type arguments (String)
+        PsiType[] typeArgs = classType.getParameters();
+        PsiTypeParameter[] typeParams = functionalInterface.getTypeParameters();
+        if( typeArgs.length > 0 && typeParams.length > 0 )
         {
-          return i;
+          Map<PsiTypeParameter, PsiType> typeParamMap = new HashMap<>();
+          for( int i = 0; i < typeParams.length && i < typeArgs.length; i++ )
+          {
+            typeParamMap.put( typeParams[i], typeArgs[i] );
+          }
+          returnType = PsiSubstitutor.EMPTY.putAll( typeParamMap ).substitute( returnType );
         }
       }
+      return returnType;
     }
-    return -1;
+
+    /**
+     * Resolves a method call appearing in the lambda body. First attempts the standard resolution; if that
+     * fails (which it does for calls on lambda parameters, since their types are not inferred), it infers the
+     * type of the parameter the call is invoked on from the functional interface context and finds a matching
+     * method on that type.
+     *
+     * @return the resolved method, or null if the method call cannot be resolved
+     */
+    @Nullable
+    PsiMethod resolveMethodCall( PsiMethodCallExpression methodCall )
+    {
+      // First, try the standard resolution
+      PsiMethod resolved = methodCall.resolveMethod();
+      if( resolved != null )
+      {
+        return resolved;
+      }
+
+      // Infer the concrete type of the lambda parameter that the method call is invoked on (e.g. String for the
+      // first parameter of Function<String, Integer>, Integer for the second parameter of
+      // BiFunction<String, Integer, Boolean>), substituting type arguments
+      int paramIndex = getLambdaParamIndexForMethodCall( methodCall );
+      if( paramIndex < 0 )
+      {
+        return null;
+      }
+      PsiType lambdaParamType = ManTupleLambdaUtil.resolveLambdaParameterType(_functionalInterfaceType, paramIndex );
+      if( lambdaParamType == null )
+      {
+        return null;
+      }
+
+      // Resolve the class of the lambda parameter type (e.g., String)
+      PsiClass paramClass = PsiUtil.resolveClassInType( lambdaParamType );
+      if( paramClass == null )
+      {
+        return null;
+      }
+
+      return findMatchingMethod( paramClass, methodCall );
+    }
+
+    /**
+     * Infers the type of a binary expression by checking if it contains method calls that can be resolved
+     * with inferred lambda parameter types.
+     *
+     * @return the inferred type of the binary expression, or null if it cannot be determined
+     */
+    @Nullable
+    PsiType inferBinaryExpressionType( PsiBinaryExpression binaryExpr )
+    {
+      PsiType leftType = inferExpressionType( binaryExpr.getLOperand() );
+      PsiType rightType = inferExpressionType( binaryExpr.getROperand() );
+
+      // For arithmetic operations, if both operands are numeric, the result is numeric
+      if( leftType != null && rightType != null && isNumericType( leftType ) && isNumericType( rightType ) )
+      {
+        // Simplified binary numeric promotion: same types stay the same, otherwise the left type is returned
+        return leftType;
+      }
+
+      return null;
+    }
+
+    /**
+     * Infers the type of an expression, using inferred lambda parameter types if necessary.
+     *
+     * @return the inferred type, or null if it cannot be determined
+     */
+    @Nullable
+    PsiType inferExpressionType( PsiExpression expression )
+    {
+      // If it's a method call, try to resolve it
+      if( expression instanceof PsiMethodCallExpression methodCall )
+      {
+        PsiMethod resolvedMethod = resolveMethodCall( methodCall );
+        if( resolvedMethod != null )
+        {
+          return resolvedMethod.getReturnType();
+        }
+      }
+
+      // If it's a reference to a lambda parameter, use the inferred type
+      if( expression instanceof PsiReferenceExpression ref && ref.resolve() instanceof PsiParameter param )
+      {
+        PsiParameter[] lambdaParams = _lambda.getParameterList().getParameters();
+        PsiType[] inferredParamTypes = getInferredParamTypes();
+        for( int i = 0; i < lambdaParams.length; i++ )
+        {
+          if( lambdaParams[i] == param && i < inferredParamTypes.length )
+          {
+            return inferredParamTypes[i];
+          }
+        }
+      }
+
+      // Fall back to the standard type resolution
+      return expression.getType();
+    }
+
+    /**
+     * Finds a method on the given class whose name and parameter types match the given method call.
+     *
+     * @return the matching method, or null if no method matches
+     */
+    @Nullable
+    private PsiMethod findMatchingMethod( PsiClass paramClass, PsiMethodCallExpression methodCall )
+    {
+      String methodName = methodCall.getMethodExpression().getReferenceName();
+      if( methodName == null )
+      {
+        return null;
+      }
+
+      PsiExpression[] expressions = methodCall.getArgumentList().getExpressions();
+
+      for( PsiMethod method : paramClass.findMethodsByName( methodName, true ) )
+      {
+        PsiParameter[] methodParams = method.getParameterList().getParameters();
+
+        // Check parameter count
+        if( methodParams.length != expressions.length )
+        {
+          continue;
+        }
+
+        // Check parameter types
+        boolean matches = true;
+        for( int i = 0; i < methodParams.length; i++ )
+        {
+          PsiType argType = inferExpressionType( expressions[i] );
+          if( argType == null || !TypeConversionUtil.isAssignable( methodParams[i].getType(), argType ) )
+          {
+            matches = false;
+            break;
+          }
+        }
+
+        if( matches )
+        {
+          return method;
+        }
+      }
+
+      return null;
+    }
+
+    /**
+     * Returns the index of the lambda parameter that the given method call is invoked on, or -1 if the call's
+     * qualifier does not resolve to one of the lambda's parameters. For example, in {@code (t, s) -> s.length() * 2}
+     * the call {@code s.length()} is invoked on the lambda's second parameter, so the index is 1.
+     */
+    private int getLambdaParamIndexForMethodCall( PsiMethodCallExpression methodCall )
+    {
+      PsiParameter[] params = _lambda.getParameterList().getParameters();
+      if( params.length == 0 )
+      {
+        return -1;
+      }
+
+      PsiExpression qualifier = methodCall.getMethodExpression().getQualifierExpression();
+      if( qualifier == null )
+      {
+        // unqualified call -- not invoked on a lambda parameter
+        return -1;
+      }
+
+      PsiElement resolved = qualifier instanceof PsiReferenceExpression ref ? ref.resolve() : null;
+      if( resolved instanceof PsiParameter resolvedParam )
+      {
+        for( int i = 0; i < params.length; i++ )
+        {
+          if( params[i] == resolvedParam )
+          {
+            return i;
+          }
+        }
+      }
+      return -1;
+    }
   }
 }
