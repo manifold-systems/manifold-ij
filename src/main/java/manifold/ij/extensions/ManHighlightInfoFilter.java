@@ -53,6 +53,7 @@ import manifold.ext.props.rt.api.val;
 import manifold.ext.props.rt.api.var;
 import manifold.ext.rt.api.Jailbreak;
 import manifold.ij.core.*;
+import manifold.ij.extensions.highlightInfoFilter.EnumRecordStyleFilter;
 import manifold.ij.psi.ManExtensionMethodBuilder;
 import manifold.ij.psi.ManLightMethodBuilder;
 import manifold.ij.template.psi.ManTemplateJavaFile;
@@ -296,6 +297,11 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
 
     if( filterFieldIsNotInitializedInInterfaceError( hi, elem ) )
+    {
+      return false;
+    }
+
+    if( EnumRecordStyleFilter.filter( hi, elem, ManProject.getModule( file ) ) )
     {
       return false;
     }
@@ -1365,4 +1371,5 @@ public class ManHighlightInfoFilter implements HighlightInfoFilter
     }
     return (PsiMethodCallExpression)csr;
   }
+
 }

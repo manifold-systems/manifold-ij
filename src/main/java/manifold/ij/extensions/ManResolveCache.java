@@ -141,6 +141,9 @@ public class ManResolveCache extends ResolveCache
 
     results = handleAmbiguousProperties( ref, results, map );
 
+    // Handle record-style enum navigation
+    results = handleEnumRecordStyleNavigation( ref, results, map );
+
     for( ResolveResult result: results )
     {
       if( result instanceof CandidateInfo )
@@ -209,6 +212,95 @@ public class ManResolveCache extends ResolveCache
             handleFieldSelfTypes( info, ref );
           }
         }
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Handles navigation for record-style enum declarations.
+   *
+   * <p>For record-style enums like:
+   * <pre>
+   * enum Day(int dayOfTheWeek, String value) {
+   *     MONDAY(1, "Mon");
+   * }
+   * </pre>
+   *
+   * <p>This method handles:
+   * <ul>
+   *   <li>Navigating enum constant references (e.g., {@code Day.MONDAY}) to the enum constant declaration</li>
+   *   <li>Navigating accessor method calls (e.g., {@code Day.MONDAY.dayOfTheWeek()}) or property access
+   *       (e.g., {@code Day.MONDAY.dayOfTheWeek}) to the record-style parameter declaration</li>
+   * </ul>
+   *
+   * <p>Note: For method calls like {@code Day.MONDAY.dayOfTheWeek()}, the reference expression
+   * {@code Day.MONDAY.dayOfTheWeek} is passed to this method, not the method call expression itself.
+   */
+  private <T extends PsiPolyVariantReference> ResolveResult[] handleEnumRecordStyleNavigation( T ref, ResolveResult[] results, Map<T, ResolveResult[]> map )
+  {
+    // Check if enum feature is enabled for this module
+    ManModule manModule = ManProject.getModule( ref.getElement() );
+    if( manModule != null && !manModule.isEnumEnabled() )
+    {
+      return results;
+    }
+
+    // Only handle unresolved references
+    if( results != null && results.length > 0 )
+    {
+      return results;
+    }
+
+    if( !(ref instanceof PsiReferenceExpression refExpr) )
+    {
+      return results;
+    }
+
+    // Check if this is a method expression (e.g., Day.MONDAY.dayOfTheWeek) rather than an enum constant reference
+    // If the parent is a PsiMethodCallExpression, then this is a method expression, not an enum constant reference
+    boolean isMethodExpression = refExpr.getParent() instanceof PsiMethodCallExpression;
+
+    if( !isMethodExpression )
+    {
+      // Check if this is a reference to an enum constant in a record-style enum
+      // For example, Day.MONDAY (without a method call)
+      PsiEnumConstant enumConstant = ManEnumRecordStyleNavigator.resolveEnumConstant( refExpr );
+      if( enumConstant != null )
+      {
+        // Return the real PsiEnumConstant rather than wrapping it in a synthetic light field.
+        //
+        // The real PsiEnumConstant is a proper PSI element that refactorings handle correctly, and
+        // PsiEnumConstant.getType() already returns the enum type, so member access on the constant
+        // (e.g. Day.MONDAY.value) continues to resolve. Wrapping the constant in a synthetic light
+        // field would confuse the platform's refactoring engine: invoking Introduce Variable on
+        // Day.MONDAY would resolve to the light field and trigger a spurious "Rewrite Mnemonic" dialog.
+        PsiSubstitutor substitutor = PsiSubstitutor.EMPTY;
+        @Jailbreak CandidateInfo ci = new CandidateInfo( enumConstant, substitutor, refExpr.getElement(),
+          ManPsiUtil.getContainingClass( refExpr.getElement() ), false, refExpr.getContainingFile() );
+        ci.myAccessible = true;
+        results = new JavaResolveResult[] {ci};
+        map.put( ref, results );
+        return results;
+      }
+    }
+
+    // Check if this is a record-style enum property reference, e.g. Day.MONDAY.dayOfTheWeek
+    // (property access without a method call, including completion selection)
+    ManEnumRecordStyleNavigator.RecordStyleProperty recordProp = ManEnumRecordStyleNavigator.resolveRecordStyleProperty( refExpr );
+    if( recordProp != null )
+    {
+      PsiType componentType = ManEnumRecordStyleNavigator.resolveComponentType( recordProp.getComponent() );
+      PsiMethod navMethod = ManEnumRecordStyleNavigator.createNavigationMethod( recordProp.getComponent(), recordProp.getEnumClass(), refExpr.getManager(), componentType );
+      if( navMethod != null )
+      {
+        PsiSubstitutor substitutor = PsiSubstitutor.EMPTY;
+        @Jailbreak CandidateInfo ci = new CandidateInfo( navMethod, substitutor, refExpr.getElement(),
+          ManPsiUtil.getContainingClass( refExpr.getElement() ), false, refExpr.getContainingFile() );
+        ci.myAccessible = true;
+        results = new JavaResolveResult[] {ci};
+        map.put( ref, results );
+        return results;
       }
     }
     return results;
