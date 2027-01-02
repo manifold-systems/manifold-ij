@@ -27,7 +27,8 @@ import com.intellij.psi.*;
 import com.intellij.psi.util.TypeConversionUtil;
 import manifold.ij.core.ManModule;
 import manifold.ij.core.ManProject;
-import manifold.ij.extensions.EnumRecordStyleFilter.RecordStyleParams;
+import manifold.ij.extensions.highlightInfoFilter.EnumRecordStyleFilter;
+import manifold.ij.extensions.highlightInfoFilter.EnumRecordStyleFilter.RecordStyleParams;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 

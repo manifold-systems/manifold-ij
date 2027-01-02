@@ -17,7 +17,7 @@
  *
  */
 
-package manifold.ij.extensions;
+package manifold.ij.extensions.highlightInfoFilter;
 
 import com.intellij.codeInsight.daemon.impl.HighlightInfo;
 import com.intellij.psi.*;
@@ -28,6 +28,9 @@ import com.intellij.psi.util.PsiUtil;
 import com.intellij.psi.util.TypeConversionUtil;
 import manifold.ij.core.ManModule;
 import manifold.ij.core.ManProject;
+import manifold.ij.extensions.EnumRecordStyleAnnotator;
+import manifold.ij.extensions.ManEnumRecordStyleNavigator;
+import manifold.ij.extensions.ManHighlightInfoFilter;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
